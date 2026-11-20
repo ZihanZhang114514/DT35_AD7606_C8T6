@@ -1,0 +1,101 @@
+# ==========================================================
+# STM32CubeMX + Keil MDK (uVision) 工程 .gitignore
+# 排除所有编译产物、中间文件、调试器输出与个人 IDE 配置
+# ==========================================================
+
+# ---------- Keil MDK 构建输出目录 ----------
+# 工程下用于存放 Objects/Listings 的输出文件夹（由 <Project>/ 生成）
+MDK-ARM/DT35_AD7606_C8T6/
+
+# ---------- Keil 用户界面布局（每人不同，不入库）----------
+*.uvguix.*
+*.uvguix
+MDK-ARM/*.uvoptx.bak
+
+# ---------- 编译产物 / 目标文件 ----------
+*.o
+*.obj
+*.d
+*.dep
+*.crf
+*.axf
+*.elf
+*.hex
+*.bin
+*.s19
+*.map
+*.lst
+*.sct
+*.scf
+*.lnp
+*.linf
+*.__i
+*.iex
+*.i
+*.a
+*.lib
+# CMSIS 预编译 DSP 数学库（约 34MB 二进制，本项目未启用 DSP）
+# 需要时用 CubeMX/Keil 器件包重新拷入，不入库
+Drivers/CMSIS/Lib/
+*.pdb
+*.htm
+*.build_log.htm
+*.build_log.txt
+*.list
+*.ini
+
+# ---------- 链接/调试相关 ----------
+*.JLinkLog
+JLinkLog.txt
+*.scvd
+*.svd
+*.jlink
+*.dbgconf.bak
+*.sct.bak
+
+# ---------- 备份与临时文件 ----------
+*.bak
+*.bak.*
+*.orig
+*.rej
+*~
+*.tmp
+*.log
+*.lock
+
+# ---------- MDK RTE 生成的工程相关文件 ----------
+# 保留 RTE_Components.h（Keil 构建所需，体积很小），只忽略包的临时副本
+MDK-ARM/RTE/**/*.base@*
+MDK-ARM/RTE/**/*.bak
+MDK-ARM/RTE/**/RTE_Components.h.bak*
+
+# ---------- DebugConfig：保留工程调试配置，忽略个人临时文件 ----------
+MDK-ARM/DebugConfig/*
+!MDK-ARM/DebugConfig/*.dbgconf
+
+# ---------- VS Code / Keil Assistant ----------
+.vscode/*.log
+.vscode/*.lock
+.vscode/keil-assistant.log
+.vscode/uv4.log*
+.vscode/ipch/
+.vscode/*.bak
+.ipch/
+*.code-workspace
+
+# ---------- 其他编译器/工具链常见输出（预留） ----------
+build/
+Build/
+out/
+Objects/
+Listings/
+CMakeFiles/
+CMakeCache.txt
+*.su
+*.gcda
+*.gcno
+
+# ---------- 操作系统垃圾文件 ----------
+Thumbs.db
+desktop.ini
+.DS_Store
