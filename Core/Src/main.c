@@ -41,16 +41,18 @@
 
 /* Private variables ---------------------------------------------------------*/
 SPI_HandleTypeDef hspi1;
+DMA_HandleTypeDef hdma_spi1_rx;
 
 UART_HandleTypeDef huart1;
 
 /* USER CODE BEGIN PV */
-
+int16_t adc_spi_data[8] = {0}; // Array to store ADC SPI data
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
+static void MX_DMA_Init(void);
 static void MX_SPI1_Init(void);
 static void MX_USART1_UART_Init(void);
 /* USER CODE BEGIN PFP */
@@ -59,7 +61,18 @@ static void MX_USART1_UART_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+  void HAL_SPI_RxCpltCallback(SPI_HandleTypeDef *hspi)
+  {
+    if (hspi->Instance == SPI1)
+    {
+      // Process the received ADC SPI data
+      // For example, you can send it over UART or perform other operations
+      HAL_UART_Transmit(&huart1, (uint8_t*)adc_spi_data, sizeof(adc_spi_data), HAL_MAX_DELAY);
 
+      // Restart SPI reception for the next data
+      HAL_SPI_Receive_IT(&hspi1, (uint8_t*)adc_spi_data, 8);
+    }
+  }
 /* USER CODE END 0 */
 
 /**
@@ -91,15 +104,19 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
+  MX_DMA_Init();
   MX_SPI1_Init();
   MX_USART1_UART_Init();
   /* USER CODE BEGIN 2 */
+  HAL_SPI_Receive_IT(&hspi1, (uint8_t*)adc_spi_data, 8); // Start SPI reception with interrupt
 
-  /* USER CODE END 2 */
 
-  /* Infinite loop */
-  /* USER CODE BEGIN WHILE */
-  while (1)
+
+      /* USER CODE END 2 */
+
+      /* Infinite loop */
+      /* USER CODE BEGIN WHILE */
+      while (1)
   {
     /* USER CODE END WHILE */
 
@@ -165,12 +182,12 @@ static void MX_SPI1_Init(void)
   /* SPI1 parameter configuration*/
   hspi1.Instance = SPI1;
   hspi1.Init.Mode = SPI_MODE_MASTER;
-  hspi1.Init.Direction = SPI_DIRECTION_2LINES;
-  hspi1.Init.DataSize = SPI_DATASIZE_8BIT;
-  hspi1.Init.CLKPolarity = SPI_POLARITY_LOW;
+  hspi1.Init.Direction = SPI_DIRECTION_2LINES_RXONLY;
+  hspi1.Init.DataSize = SPI_DATASIZE_16BIT;
+  hspi1.Init.CLKPolarity = SPI_POLARITY_HIGH;
   hspi1.Init.CLKPhase = SPI_PHASE_1EDGE;
   hspi1.Init.NSS = SPI_NSS_SOFT;
-  hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_256;
+  hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_16;
   hspi1.Init.FirstBit = SPI_FIRSTBIT_MSB;
   hspi1.Init.TIMode = SPI_TIMODE_DISABLE;
   hspi1.Init.CRCCalculation = SPI_CRCCALCULATION_DISABLE;
@@ -219,6 +236,22 @@ static void MX_USART1_UART_Init(void)
 }
 
 /**
+  * Enable DMA controller clock
+  */
+static void MX_DMA_Init(void)
+{
+
+  /* DMA controller clock enable */
+  __HAL_RCC_DMA1_CLK_ENABLE();
+
+  /* DMA interrupt init */
+  /* DMA1_Channel2_IRQn interrupt configuration */
+  HAL_NVIC_SetPriority(DMA1_Channel2_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(DMA1_Channel2_IRQn);
+
+}
+
+/**
   * @brief GPIO Initialization Function
   * @param None
   * @retval None
@@ -236,24 +269,36 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOB, AD_OS2_PIN_Pin|AD_OS1_PIN_Pin|AD_OS0_PIN_Pin|AD_RANGE_PIN_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(AD_CS_PIN_GPIO_Port, AD_CS_PIN_Pin, GPIO_PIN_SET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOA, AD_CONVST_PIN_Pin|AD_RESET_PIN_Pin|AD_CS_PIN_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOB, AD_RESET_PIN_Pin|AD_OS2_PIN_Pin|AD_OS1_PIN_Pin|AD_OS0_PIN_Pin
+                          |AD_RANGE_PIN_Pin, GPIO_PIN_RESET);
 
-  /*Configure GPIO pins : AD_OS2_PIN_Pin AD_OS1_PIN_Pin AD_OS0_PIN_Pin AD_RANGE_PIN_Pin */
-  GPIO_InitStruct.Pin = AD_OS2_PIN_Pin|AD_OS1_PIN_Pin|AD_OS0_PIN_Pin|AD_RANGE_PIN_Pin;
+  /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(AD_CONVST_PIN_GPIO_Port, AD_CONVST_PIN_Pin, GPIO_PIN_RESET);
+
+  /*Configure GPIO pins : AD_CS_PIN_Pin AD_CONVST_PIN_Pin */
+  GPIO_InitStruct.Pin = AD_CS_PIN_Pin|AD_CONVST_PIN_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
+  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+
+  /*Configure GPIO pins : AD_RESET_PIN_Pin AD_OS2_PIN_Pin AD_OS1_PIN_Pin AD_OS0_PIN_Pin
+                           AD_RANGE_PIN_Pin */
+  GPIO_InitStruct.Pin = AD_RESET_PIN_Pin|AD_OS2_PIN_Pin|AD_OS1_PIN_Pin|AD_OS0_PIN_Pin
+                          |AD_RANGE_PIN_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : AD_CONVST_PIN_Pin AD_RESET_PIN_Pin AD_CS_PIN_Pin */
-  GPIO_InitStruct.Pin = AD_CONVST_PIN_Pin|AD_RESET_PIN_Pin|AD_CS_PIN_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+  /*Configure GPIO pin : AD_BUSY_PIN_Pin */
+  GPIO_InitStruct.Pin = AD_BUSY_PIN_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+  GPIO_InitStruct.Pull = GPIO_PULLDOWN;
+  HAL_GPIO_Init(AD_BUSY_PIN_GPIO_Port, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 

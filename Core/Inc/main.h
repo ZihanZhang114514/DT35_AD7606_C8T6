@@ -57,6 +57,12 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
+#define AD_CS_PIN_Pin GPIO_PIN_4
+#define AD_CS_PIN_GPIO_Port GPIOA
+#define AD_RESET_PIN_Pin GPIO_PIN_10
+#define AD_RESET_PIN_GPIO_Port GPIOB
+#define AD_BUSY_PIN_Pin GPIO_PIN_11
+#define AD_BUSY_PIN_GPIO_Port GPIOB
 #define AD_OS2_PIN_Pin GPIO_PIN_12
 #define AD_OS2_PIN_GPIO_Port GPIOB
 #define AD_OS1_PIN_Pin GPIO_PIN_13
@@ -67,10 +73,6 @@ void Error_Handler(void);
 #define AD_RANGE_PIN_GPIO_Port GPIOB
 #define AD_CONVST_PIN_Pin GPIO_PIN_8
 #define AD_CONVST_PIN_GPIO_Port GPIOA
-#define AD_RESET_PIN_Pin GPIO_PIN_11
-#define AD_RESET_PIN_GPIO_Port GPIOA
-#define AD_CS_PIN_Pin GPIO_PIN_12
-#define AD_CS_PIN_GPIO_Port GPIOA
 
 /* USER CODE BEGIN Private defines */
 
