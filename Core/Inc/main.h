@@ -57,22 +57,34 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
-#define AD_CS_PIN_Pin GPIO_PIN_4
-#define AD_CS_PIN_GPIO_Port GPIOA
-#define AD_RESET_PIN_Pin GPIO_PIN_10
-#define AD_RESET_PIN_GPIO_Port GPIOB
-#define AD_BUSY_PIN_Pin GPIO_PIN_11
-#define AD_BUSY_PIN_GPIO_Port GPIOB
-#define AD_OS2_PIN_Pin GPIO_PIN_12
-#define AD_OS2_PIN_GPIO_Port GPIOB
-#define AD_OS1_PIN_Pin GPIO_PIN_13
-#define AD_OS1_PIN_GPIO_Port GPIOB
-#define AD_OS0_PIN_Pin GPIO_PIN_14
-#define AD_OS0_PIN_GPIO_Port GPIOB
-#define AD_RANGE_PIN_Pin GPIO_PIN_15
-#define AD_RANGE_PIN_GPIO_Port GPIOB
-#define AD_CONVST_PIN_Pin GPIO_PIN_8
-#define AD_CONVST_PIN_GPIO_Port GPIOA
+#define AD_CONVST_Pin GPIO_PIN_13
+#define AD_CONVST_GPIO_Port GPIOC
+#define AD_OS0_Pin GPIO_PIN_0
+#define AD_OS0_GPIO_Port GPIOB
+#define AD_OS1_Pin GPIO_PIN_1
+#define AD_OS1_GPIO_Port GPIOB
+#define AD_OS2_Pin GPIO_PIN_10
+#define AD_OS2_GPIO_Port GPIOB
+#define AD_RANGE_Pin GPIO_PIN_11
+#define AD_RANGE_GPIO_Port GPIOB
+#define AD_MISO_Pin GPIO_PIN_12
+#define AD_MISO_GPIO_Port GPIOB
+#define AD_RESET_Pin GPIO_PIN_13
+#define AD_RESET_GPIO_Port GPIOB
+#define AD_SCLK_Pin GPIO_PIN_14
+#define AD_SCLK_GPIO_Port GPIOB
+#define AD_CS_Pin GPIO_PIN_15
+#define AD_CS_GPIO_Port GPIOB
+#define LCD_CS_Pin GPIO_PIN_5
+#define LCD_CS_GPIO_Port GPIOB
+#define LCD_RST_Pin GPIO_PIN_6
+#define LCD_RST_GPIO_Port GPIOB
+#define LCD_RS_Pin GPIO_PIN_7
+#define LCD_RS_GPIO_Port GPIOB
+#define LCD_SCLK_Pin GPIO_PIN_8
+#define LCD_SCLK_GPIO_Port GPIOB
+#define LCD_SID_Pin GPIO_PIN_9
+#define LCD_SID_GPIO_Port GPIOB
 
 /* USER CODE BEGIN Private defines */
 

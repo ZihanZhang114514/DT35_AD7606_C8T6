@@ -1,0 +1,7 @@
+{
+    "file_path": {
+        "01": "D:\\study_and_working\\RC\\DT32调试\\AD7606资料-V0.9(1)\\AD7606资料-V0.9\\AD7606资料-V0.9\\驱动代码\\数采板-AD7606(KW)-V0.9-SPI-5V\\HAL_C8T6\\AD7606_C8T6.ioc",
+        "02":"E:\\STM_projects\\HAL\\DT35_AD7606_C8T6\\DT35_AD7606_C8T6.ioc"
+    },
+    "prompt":"把02项目的引脚配置成和01项目一样，只修改ioc文件，不要修改其他文件。"
+}

@@ -31,7 +31,14 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-
+#define AD7606_CH_NUM       8     /* AD7606 是 8 通道 */
+#define AD7606_FS_MV        5000  /* ±5V 量程（RANGE=0）时满量程 5000mV */
+#define AD7606_PERIOD_MS    10    /* 采样周期 10ms → 100Hz */
+#define AD7606_PRINT_RAW    1     /* 1=串口打印原始码（调试用）；0=打印 mV */
+#define AD7606_WAVE_TEST    1    /* 1=开机先输出 3 秒测试波形：
+                                     CONVST 1kHz 方波 + SCLK 持续输出，
+                                     用万用表 DC 档量 CA / RD 脚应读到 ≈1.6V，
+                                     读到 0V 说明这根线没接到 MCU */
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -40,39 +47,184 @@
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
-SPI_HandleTypeDef hspi1;
-DMA_HandleTypeDef hdma_spi1_rx;
-
 UART_HandleTypeDef huart1;
 
+PCD_HandleTypeDef hpcd_USB_FS;
+
 /* USER CODE BEGIN PV */
-int16_t adc_spi_data[8] = {0}; // Array to store ADC SPI data
+int16_t  adc_spi_data[8] = {0};   /* 8 通道原始码（二进制补码） */
+static char     tx_line[80];      /* 串口输出行缓冲 */
+static uint32_t t_next;           /* 下一个采样时刻 */
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
-static void MX_DMA_Init(void);
-static void MX_SPI1_Init(void);
 static void MX_USART1_UART_Init(void);
+static void MX_USB_PCD_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-  void HAL_SPI_RxCpltCallback(SPI_HandleTypeDef *hspi)
-  {
-    if (hspi->Instance == SPI1)
-    {
-      // Process the received ADC SPI data
-      // For example, you can send it over UART or perform other operations
-      HAL_UART_Transmit(&huart1, (uint8_t*)adc_spi_data, sizeof(adc_spi_data), HAL_MAX_DELAY);
+/* ============================================================================
+ * AD7606 采集驱动（GPIO 模拟 SPI，主机只读，CS 为软件片选）
+ *
+ * 一帧 = CS 低电平期间的 8 个通道 × 16bit = 128 个 SCLK：
+ *   - 通道顺序 V1 → V8（靠位置区分，帧里没有通道号/地址/校验）
+ *   - 每个字 MSB 在前，16 位二进制补码（DB15 是符号位）
+ *   - V1 的 MSB 由 CS 下降沿送出，之后每个 SCLK 上升沿送出下一位
+ *   - 时钟空闲高，下降沿采样（与模式 2 的采样边沿一致）
+ *   - 电压(mV) = 码值 × 5000 / 32768
+ *
+ * SCLK 由 PB14 软件翻转，MISO 从 IOC 标签 AD_MISO 对应的 PB12 读取。
+ * ========================================================================== */
 
-      // Restart SPI reception for the next data
-      HAL_SPI_Receive_IT(&hspi1, (uint8_t*)adc_spi_data, 8);
+#define AD_CS_LOW()      HAL_GPIO_WritePin(AD_CS_GPIO_Port, AD_CS_Pin, GPIO_PIN_RESET)
+#define AD_CS_HIGH()     HAL_GPIO_WritePin(AD_CS_GPIO_Port, AD_CS_Pin, GPIO_PIN_SET)
+#define AD_CONVST_LOW()  HAL_GPIO_WritePin(AD_CONVST_GPIO_Port, AD_CONVST_Pin, GPIO_PIN_RESET)
+#define AD_CONVST_HIGH() HAL_GPIO_WritePin(AD_CONVST_GPIO_Port, AD_CONVST_Pin, GPIO_PIN_SET)
+#define AD_SCLK_LOW()    HAL_GPIO_WritePin(AD_SCLK_GPIO_Port, AD_SCLK_Pin, GPIO_PIN_RESET)
+#define AD_SCLK_HIGH()   HAL_GPIO_WritePin(AD_SCLK_GPIO_Port, AD_SCLK_Pin, GPIO_PIN_SET)
+#define AD_MISO_READ()   HAL_GPIO_ReadPin(AD_MISO_GPIO_Port, AD_MISO_Pin)
+
+/* 硬件复位：RESET 高电平有效，脉宽 ≥50ns */
+static void ad7606_reset(void)
+{
+  volatile uint8_t i;
+
+  HAL_GPIO_WritePin(AD_RESET_GPIO_Port, AD_RESET_Pin, GPIO_PIN_SET);
+  for (i = 0; i < 20u; i++) { }        /* ≈0.8µs @72MHz，远大于 50ns */
+  HAL_GPIO_WritePin(AD_RESET_GPIO_Port, AD_RESET_Pin, GPIO_PIN_RESET);
+  HAL_Delay(1);
+}
+
+/* 过采样设置：0=不过采样 1=×2 2=×4 3=×8 4=×16 5=×32 6=×64（OS2/OS1/OS0 二进制码） */
+static void ad7606_set_os(uint8_t os)
+{
+  HAL_GPIO_WritePin(AD_OS0_GPIO_Port, AD_OS0_Pin, (os & 0x01u) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(AD_OS1_GPIO_Port, AD_OS1_Pin, (os & 0x02u) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(AD_OS2_GPIO_Port, AD_OS2_Pin, (os & 0x04u) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+}
+
+/* GPIO software SPI, mode 2: idle high and sample on the falling edge. */
+static uint16_t ad7606_read_word(void)
+{
+  uint16_t value = 0u;
+  uint8_t bit;
+
+  for (bit = 0u; bit < 16u; bit++)
+  {
+    AD_SCLK_LOW();
+    value = (uint16_t)((value << 1) | (AD_MISO_READ() == GPIO_PIN_SET ? 1u : 0u));
+    AD_SCLK_HIGH();
+  }
+  return value;
+}
+
+/* 粗延时（只用于等 ADC 转换）：72MHz 下每次循环约 5 个周期，误差 ±50%，
+   这里给 10µs 余量（实际 >5µs），足够覆盖无过采样时 tCONV 最大 4.15µs */
+static void ad_delay_us(uint32_t us)
+{
+  volatile uint32_t n = us * 14u;
+  while (n) { n--; }
+}
+
+/* 采集一次：CONVST 脉冲 → 等转换完成 → CS 低读 128 个 SCLK → CS 高
+   返回 1 = 成功 */
+static uint8_t ad7606_read(int16_t *dst)
+{
+  uint8_t i;
+
+  /* ① 启动转换：CONVST 低电平 ≥25ns，上升沿开始转换 */
+  AD_CONVST_LOW();
+  __NOP(); __NOP(); __NOP(); __NOP();
+  AD_CONVST_HIGH();
+
+  /* ② 等转换结束 */
+  ad_delay_us(20u);  /* 当前 IOC 没有 BUSY 引脚，固定等待转换完成 */
+
+  /* ③ 一帧：CS 低 → 8 × 16bit = 128 个 SCLK → CS 高 */
+  AD_CS_LOW();
+  for (i = 0u; i < AD7606_CH_NUM; i++)
+  {
+    dst[i] = (int16_t)ad7606_read_word();  /* V1…V8，补码 */
+  }
+  AD_CS_HIGH();
+
+  return 1u;
+}
+
+/* 线序自检（AD7606_WAVE_TEST=1 时用）：让 CA 出 1kHz 方波、SCLK 连续跑，
+   没有示波器时用万用表 DC 档量模块上的 CA / RD 脚：
+     读到 ≈1.6V  → 这根线通了
+     读到 ≈0V    → 这根线没接/接错                              */
+#if (AD7606_WAVE_TEST)
+static void ad7606_wave_test(uint32_t ms)
+{
+  uint32_t t0 = HAL_GetTick();
+  uint8_t  i;
+
+  HAL_UART_Transmit(&huart1, (uint8_t *)"WAVE TEST 3s: measure CA and RD\r\n", 34u, 200u);
+  while ((HAL_GetTick() - t0) < ms)
+  {
+    AD_CONVST_HIGH();
+    ad_delay_us(500u);
+    AD_CONVST_LOW();
+    ad_delay_us(500u);
+    for (i = 0u; i < AD7606_CH_NUM; i++)          /* 顺带让 SCLK 连续输出 */
+    {
+      (void)ad7606_read_word();
     }
   }
+  AD_CONVST_LOW();
+}
+#endif  /* AD7606_WAVE_TEST */
+
+/* 无符号整数 → ASCII，返回长度 */
+static uint8_t ad_u32_to_ascii(char *buf, uint32_t v)
+{
+  char    tmp[10];
+  uint8_t n = 0u;
+  uint8_t i;
+
+  if (v == 0u) { buf[0] = '0'; return 1u; }
+  while (v) { tmp[n++] = (char)('0' + (uint8_t)(v % 10u)); v /= 10u; }
+  for (i = 0u; i < n; i++) { buf[i] = tmp[n - 1u - i]; }
+  return n;
+}
+
+/* 8 通道码值 → 一行文本 "V1,V2,...,V8\r\n"
+   AD7606_PRINT_RAW=1 打印原始码（调试用，能区分 0 / -1 / 真实数据）
+   AD7606_PRINT_RAW=0 打印 mV（整数截断，码值 1 也会显示 0，容易误判） */
+static uint16_t ad7606_format(char *buf, const int16_t *raw)
+{
+  uint16_t n = 0u;
+  uint8_t  i;
+  int32_t  v;
+
+  for (i = 0u; i < AD7606_CH_NUM; i++)
+  {
+#if (AD7606_PRINT_RAW)
+    v = (int32_t)raw[i];                                /* 原始码 */
+#else
+    v = ((int32_t)raw[i] * AD7606_FS_MV) / 32768;       /* 码值 → mV */
+#endif
+    if (v < 0) { buf[n++] = '-'; v = -v; }
+    n = (uint16_t)(n + ad_u32_to_ascii(&buf[n], (uint32_t)v));
+    if (i < (uint8_t)(AD7606_CH_NUM - 1u))
+    {
+      buf[n++] = ',';
+    }
+    else
+    {
+      buf[n++] = '\r';
+      buf[n++] = '\n';
+    }
+  }
+  return n;
+}
 /* USER CODE END 0 */
 
 /**
@@ -104,23 +256,79 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
-  MX_DMA_Init();
-  MX_SPI1_Init();
   MX_USART1_UART_Init();
+  MX_USB_PCD_Init();
   /* USER CODE BEGIN 2 */
-  HAL_SPI_Receive_IT(&hspi1, (uint8_t*)adc_spi_data, 8); // Start SPI reception with interrupt
+  /* ---------- AD7606 初始化 ---------- */
+  ad7606_reset();            /* 上电必须复位一次，否则内部输出寄存器内容不确定 */
+  ad7606_set_os(0);          /* 无过采样；改 1/2/3/4/5/6 对应 ×2…×64 */
+  /* RANGE 在 MX_GPIO_Init 里默认拉低 = ±5V；要 ±10V 请拉高 PB15 */
 
+  AD_CS_HIGH();              /* CS 空闲高：AD7606 靠 CS 下降沿框一帧 */
+  AD_CONVST_HIGH();          /* CONVST 空闲高 */
 
+#if (AD7606_WAVE_TEST)
+  ad7606_wave_test(3000u);   /* 线序自检：3 秒，用万用表量 CA / RD */
+#endif
 
-      /* USER CODE END 2 */
+  (void)ad7606_read(adc_spi_data);   /* 丢掉复位后的前两组数据 */
+  (void)ad7606_read(adc_spi_data);
 
-      /* Infinite loop */
-      /* USER CODE BEGIN WHILE */
+  HAL_UART_Transmit(&huart1, (uint8_t *)"AD7606 ready, clk=", 18u, 100u);
+  {
+    /* 开机自检：把系统时钟打出来（72 = HSE 正常；不是 72 说明晶振/分频有问题）
+       这行也是"新固件有没有下载成功"的标志 */
+    uint16_t n = ad_u32_to_ascii(tx_line, HAL_RCC_GetSysClockFreq() / 1000000u);
+    tx_line[n++] = 'M';
+    tx_line[n++] = 'H';
+    tx_line[n++] = 'z';
+    tx_line[n++] = '\r';
+    tx_line[n++] = '\n';
+    HAL_UART_Transmit(&huart1, (uint8_t *)tx_line, n, 100u);
+  }
+  t_next = HAL_GetTick();
+  /* USER CODE END 2 */
+
+  /* Infinite loop */
+  /* USER CODE BEGIN WHILE */
       while (1)
   {
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    uint16_t len;
+    uint32_t now;
+    int32_t  wait_ms;
+
+    if (ad7606_read(adc_spi_data))
+    {
+      len = ad7606_format(tx_line, adc_spi_data);
+      HAL_UART_Transmit(&huart1, (uint8_t *)tx_line, len, 100u);
+    }
+    else
+    {
+      /* 常见原因：BUSY/CONVST 没接、AD7606 没供电、SCLK 没到 */
+      HAL_UART_Transmit(&huart1, (uint8_t *)"BUSY timeout\r\n", 14u, 100u);
+    }
+
+    /* 固定周期采样：t_next 累加而不是用 HAL_Delay(10)，避免误差累计 */
+    t_next += AD7606_PERIOD_MS;
+    now = HAL_GetTick();
+    wait_ms = (int32_t)(t_next - now);
+    if (wait_ms > (int32_t)AD7606_PERIOD_MS)
+    {
+      /* 超前超过一个周期（单步调试/长时间被挂起会让 t_next 越跑越远），重新对齐 */
+      t_next  = now + AD7606_PERIOD_MS;
+      wait_ms = (int32_t)AD7606_PERIOD_MS;
+    }
+    if (wait_ms > 0)
+    {
+      HAL_Delay((uint32_t)wait_ms);
+    }
+    else
+    {
+      t_next = now;            /* 已经落后，重新对齐，不追帧 */
+    }
   }
   /* USER CODE END 3 */
 }
@@ -133,6 +341,7 @@ void SystemClock_Config(void)
 {
   RCC_OscInitTypeDef RCC_OscInitStruct = {0};
   RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+  RCC_PeriphCLKInitTypeDef PeriphClkInit = {0};
 
   /** Initializes the RCC Oscillators according to the specified parameters
   * in the RCC_OscInitTypeDef structure.
@@ -162,44 +371,12 @@ void SystemClock_Config(void)
   {
     Error_Handler();
   }
-}
-
-/**
-  * @brief SPI1 Initialization Function
-  * @param None
-  * @retval None
-  */
-static void MX_SPI1_Init(void)
-{
-
-  /* USER CODE BEGIN SPI1_Init 0 */
-
-  /* USER CODE END SPI1_Init 0 */
-
-  /* USER CODE BEGIN SPI1_Init 1 */
-
-  /* USER CODE END SPI1_Init 1 */
-  /* SPI1 parameter configuration*/
-  hspi1.Instance = SPI1;
-  hspi1.Init.Mode = SPI_MODE_MASTER;
-  hspi1.Init.Direction = SPI_DIRECTION_2LINES_RXONLY;
-  hspi1.Init.DataSize = SPI_DATASIZE_16BIT;
-  hspi1.Init.CLKPolarity = SPI_POLARITY_HIGH;
-  hspi1.Init.CLKPhase = SPI_PHASE_1EDGE;
-  hspi1.Init.NSS = SPI_NSS_SOFT;
-  hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_16;
-  hspi1.Init.FirstBit = SPI_FIRSTBIT_MSB;
-  hspi1.Init.TIMode = SPI_TIMODE_DISABLE;
-  hspi1.Init.CRCCalculation = SPI_CRCCALCULATION_DISABLE;
-  hspi1.Init.CRCPolynomial = 10;
-  if (HAL_SPI_Init(&hspi1) != HAL_OK)
+  PeriphClkInit.PeriphClockSelection = RCC_PERIPHCLK_USB;
+  PeriphClkInit.UsbClockSelection = RCC_USBCLKSOURCE_PLL;
+  if (HAL_RCCEx_PeriphCLKConfig(&PeriphClkInit) != HAL_OK)
   {
     Error_Handler();
   }
-  /* USER CODE BEGIN SPI1_Init 2 */
-
-  /* USER CODE END SPI1_Init 2 */
-
 }
 
 /**
@@ -236,18 +413,33 @@ static void MX_USART1_UART_Init(void)
 }
 
 /**
-  * Enable DMA controller clock
+  * @brief USB Initialization Function
+  * @param None
+  * @retval None
   */
-static void MX_DMA_Init(void)
+static void MX_USB_PCD_Init(void)
 {
 
-  /* DMA controller clock enable */
-  __HAL_RCC_DMA1_CLK_ENABLE();
+  /* USER CODE BEGIN USB_Init 0 */
 
-  /* DMA interrupt init */
-  /* DMA1_Channel2_IRQn interrupt configuration */
-  HAL_NVIC_SetPriority(DMA1_Channel2_IRQn, 0, 0);
-  HAL_NVIC_EnableIRQ(DMA1_Channel2_IRQn);
+  /* USER CODE END USB_Init 0 */
+
+  /* USER CODE BEGIN USB_Init 1 */
+
+  /* USER CODE END USB_Init 1 */
+  hpcd_USB_FS.Instance = USB;
+  hpcd_USB_FS.Init.dev_endpoints = 8;
+  hpcd_USB_FS.Init.speed = PCD_SPEED_FULL;
+  hpcd_USB_FS.Init.low_power_enable = DISABLE;
+  hpcd_USB_FS.Init.lpm_enable = DISABLE;
+  hpcd_USB_FS.Init.battery_charging_enable = DISABLE;
+  if (HAL_PCD_Init(&hpcd_USB_FS) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN USB_Init 2 */
+
+  /* USER CODE END USB_Init 2 */
 
 }
 
@@ -264,41 +456,45 @@ static void MX_GPIO_Init(void)
   /* USER CODE END MX_GPIO_Init_1 */
 
   /* GPIO Ports Clock Enable */
+  __HAL_RCC_GPIOC_CLK_ENABLE();
   __HAL_RCC_GPIOD_CLK_ENABLE();
-  __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
+  __HAL_RCC_GPIOA_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(AD_CS_PIN_GPIO_Port, AD_CS_PIN_Pin, GPIO_PIN_SET);
+  HAL_GPIO_WritePin(AD_CONVST_GPIO_Port, AD_CONVST_Pin, GPIO_PIN_SET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOB, AD_RESET_PIN_Pin|AD_OS2_PIN_Pin|AD_OS1_PIN_Pin|AD_OS0_PIN_Pin
-                          |AD_RANGE_PIN_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOB, AD_OS0_Pin|AD_OS1_Pin|AD_OS2_Pin|AD_RANGE_Pin
+                          |AD_RESET_Pin|AD_SCLK_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(AD_CONVST_PIN_GPIO_Port, AD_CONVST_PIN_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOB, AD_CS_Pin|LCD_CS_Pin|LCD_RST_Pin|LCD_RS_Pin
+                          |LCD_SCLK_Pin|LCD_SID_Pin, GPIO_PIN_SET);
 
-  /*Configure GPIO pins : AD_CS_PIN_Pin AD_CONVST_PIN_Pin */
-  GPIO_InitStruct.Pin = AD_CS_PIN_Pin|AD_CONVST_PIN_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
-  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
-
-  /*Configure GPIO pins : AD_RESET_PIN_Pin AD_OS2_PIN_Pin AD_OS1_PIN_Pin AD_OS0_PIN_Pin
-                           AD_RANGE_PIN_Pin */
-  GPIO_InitStruct.Pin = AD_RESET_PIN_Pin|AD_OS2_PIN_Pin|AD_OS1_PIN_Pin|AD_OS0_PIN_Pin
-                          |AD_RANGE_PIN_Pin;
+  /*Configure GPIO pin : AD_CONVST_Pin */
+  GPIO_InitStruct.Pin = AD_CONVST_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(AD_CONVST_GPIO_Port, &GPIO_InitStruct);
+
+  /*Configure GPIO pins : AD_OS0_Pin AD_OS1_Pin AD_OS2_Pin AD_RANGE_Pin
+                           AD_RESET_Pin AD_SCLK_Pin AD_CS_Pin LCD_CS_Pin
+                           LCD_RST_Pin LCD_RS_Pin LCD_SCLK_Pin LCD_SID_Pin */
+  GPIO_InitStruct.Pin = AD_OS0_Pin|AD_OS1_Pin|AD_OS2_Pin|AD_RANGE_Pin
+                          |AD_RESET_Pin|AD_SCLK_Pin|AD_CS_Pin|LCD_CS_Pin
+                          |LCD_RST_Pin|LCD_RS_Pin|LCD_SCLK_Pin|LCD_SID_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
-  /*Configure GPIO pin : AD_BUSY_PIN_Pin */
-  GPIO_InitStruct.Pin = AD_BUSY_PIN_Pin;
+  /*Configure GPIO pin : AD_MISO_Pin */
+  GPIO_InitStruct.Pin = AD_MISO_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
   GPIO_InitStruct.Pull = GPIO_PULLDOWN;
-  HAL_GPIO_Init(AD_BUSY_PIN_GPIO_Port, &GPIO_InitStruct);
+  HAL_GPIO_Init(AD_MISO_GPIO_Port, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
