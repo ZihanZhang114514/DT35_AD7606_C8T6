@@ -228,21 +228,28 @@ static uint16_t ad7606_format(char *buf, const int16_t *raw)
       }
     }
     return n;
+  #else   /* 单通道模式：只发送 AD7606_AIN_CHANNEL 指定的那一路 */
+    if ((AD7606_AIN_CHANNEL >= 1) && (AD7606_AIN_CHANNEL <= AD7606_CH_NUM))
+    {
+      i = (uint8_t)(AD7606_AIN_CHANNEL - 1u);        /* 通道号 1~8 → 数组下标 0~7 */
+  #if (AD7606_PRINT_RAW)
+      v = (int32_t)raw[i];                           /* 原始码 */
   #else
-    #if (AD7606_PRINT_RAW)
-      v = (int32_t)raw[i]; /* 原始码 */
-    #else
-      v = ((int32_t)raw[i] * AD7606_FS_MV) / 32768; /* 码值 → mV */
-    #endif
-    //处理负值
-      if (v < 0)
-      {
-        buf[n++] = '-';
-        v = -v;
-      }
-      n = (uint16_t)(n + ad_u32_to_ascii(&buf[n], (uint32_t)v)); //无符号转ascil
-      buf[n++] = ',';
-      return n;
+      v = ((int32_t)raw[i] * AD7606_FS_MV) / 32768;  /* 码值 → mV */
+  #endif
+      if (v < 0) { buf[n++] = '-'; v = -v; }         /* 处理负值 */
+      n = (uint16_t)(n + ad_u32_to_ascii(&buf[n], (uint32_t)v));  /* 无符号转 ASCII */
+      buf[n++] = '\r';
+      buf[n++] = '\n';
+    }
+    else
+    {
+      /* 通道号配置越界：输出 0，避免读 raw[] 越界 */
+      buf[n++] = '0';
+      buf[n++] = '\r';
+      buf[n++] = '\n';
+    }
+    return n;
 #endif
 }
 /* USER CODE END 0 */
