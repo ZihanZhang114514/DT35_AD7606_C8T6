@@ -39,6 +39,7 @@
                                      CONVST 1kHz 方波 + SCLK 持续输出，
                                      用万用表 DC 档量 CA / RD 脚应读到 ≈1.6V，
                                      读到 0V 说明这根线没接到 MCU */
+#define AD7606_AIN_CHANNEL 1  /* 选择输入通道（1-8）,串口会只发送对应通道数据 （0是全发送）*/
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -204,26 +205,45 @@ static uint16_t ad7606_format(char *buf, const int16_t *raw)
   uint8_t  i;
   int32_t  v;
 
-  for (i = 0u; i < AD7606_CH_NUM; i++)
-  {
-#if (AD7606_PRINT_RAW)
-    v = (int32_t)raw[i];                                /* 原始码 */
-#else
-    v = ((int32_t)raw[i] * AD7606_FS_MV) / 32768;       /* 码值 → mV */
-#endif
-    if (v < 0) { buf[n++] = '-'; v = -v; }
-    n = (uint16_t)(n + ad_u32_to_ascii(&buf[n], (uint32_t)v));
-    if (i < (uint8_t)(AD7606_CH_NUM - 1u))
+
+  
+#if (AD7606_AIN_CHANNEL == 0)
+    for (i = 0u; i < AD7606_CH_NUM; i++)
     {
+  #if (AD7606_PRINT_RAW)
+      v = (int32_t)raw[i];                                /* 原始码 */
+  #else
+      v = ((int32_t)raw[i] * AD7606_FS_MV) / 32768;       /* 码值 → mV */
+  #endif
+      if (v < 0) { buf[n++] = '-'; v = -v; }
+      n = (uint16_t)(n + ad_u32_to_ascii(&buf[n], (uint32_t)v));
+      if (i < (uint8_t)(AD7606_CH_NUM - 1u))
+      {
+        buf[n++] = ',';
+      }
+      else
+      {
+        buf[n++] = '\r';
+        buf[n++] = '\n';
+      }
+    }
+    return n;
+  #else
+    #if (AD7606_PRINT_RAW)
+      v = (int32_t)raw[i]; /* 原始码 */
+    #else
+      v = ((int32_t)raw[i] * AD7606_FS_MV) / 32768; /* 码值 → mV */
+    #endif
+    //处理负值
+      if (v < 0)
+      {
+        buf[n++] = '-';
+        v = -v;
+      }
+      n = (uint16_t)(n + ad_u32_to_ascii(&buf[n], (uint32_t)v)); //无符号转ascil
       buf[n++] = ',';
-    }
-    else
-    {
-      buf[n++] = '\r';
-      buf[n++] = '\n';
-    }
-  }
-  return n;
+      return n;
+#endif
 }
 /* USER CODE END 0 */
 
