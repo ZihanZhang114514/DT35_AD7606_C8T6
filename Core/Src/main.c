@@ -46,7 +46,7 @@
                                      用万用表 DC 档量 CA / RD 脚应读到 ≈1.6V，
                                      读到 0V 说明这根线没接到 MCU */
 #define AD7606_AIN_CHANNEL 1  /* 选择输入通道（1-8）,串口会只发送对应通道数据 （0是全发送）*/
-#define AD7606_SEND_HEX_DATA 1 /* 1=串口发送十六进制帧（给达妙板）；0=发送ASCII数据 */
+#define AD7606_SEND_HEX_DATA 0 /* 1=串口发送十六进制帧（给达妙板）；0=发送ASCII数据 */
 
 /* ---- 二进制帧的头 / 字段分隔符 / 帧尾（仅 AD7606_SEND_HEX_DATA=1 时编译） ---- */
 #define AD7606_HEX_HEAD      1       /* 1=每帧最前面发 2 字节帧头 0xAA 0x55 */
