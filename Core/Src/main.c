@@ -34,12 +34,30 @@
 #define AD7606_CH_NUM       8     /* AD7606 是 8 通道 */
 #define AD7606_FS_MV        5000  /* ±5V 量程（RANGE=0）时满量程 5000mV */
 #define AD7606_PERIOD_MS    10    /* 采样周期 10ms → 100Hz */
-#define AD7606_PRINT_RAW    1     /* 1=串口打印原始码（调试用）；0=打印 mV */
-#define AD7606_WAVE_TEST    1    /* 1=开机先输出 3 秒测试波形：
+#define AD7606_PRINT_RAW    0     /* 1=串口打印原始码（调试用）；0=打印 mV
+                                     —— 仅在 AD7606_PRINT_MM=0 时有效 */
+#define AD7606_PRINT_MM     1     /* 0=按 AD7606_PRINT_RAW 打印（原始码 / mV）
+                                     1=直接打印距离（mm，1 位小数） */
+/* 标定系数（最小二乘拟合，见下方 ad7606_put_one 注释） */
+#define AD7606_CAL_A        (0.99f)    /* V(mV) = A × D(mm) + B 的斜率 */
+#define AD7606_CAL_B        (-46.5f)   /* 截距 */
+#define AD7606_WAVE_TEST    0    /* 1=开机先输出 3 秒测试波形：
                                      CONVST 1kHz 方波 + SCLK 持续输出，
                                      用万用表 DC 档量 CA / RD 脚应读到 ≈1.6V，
                                      读到 0V 说明这根线没接到 MCU */
 #define AD7606_AIN_CHANNEL 1  /* 选择输入通道（1-8）,串口会只发送对应通道数据 （0是全发送）*/
+#define AD7606_SEND_HEX_DATA 1 /* 1=串口发送十六进制帧（给达妙板）；0=发送ASCII数据 */
+
+/* ---- 二进制帧的头 / 字段分隔符 / 帧尾（仅 AD7606_SEND_HEX_DATA=1 时编译） ---- */
+#define AD7606_HEX_HEAD      1       /* 1=每帧最前面发 2 字节帧头 0xAA 0x55 */
+#define AD7606_HEX_SEP       1       /* 1=每个通道的数据后面跟 1 字节分隔符 */
+#define AD7606_HEX_SEP_BYTE  0xFAu   /* 分隔符字节值（每通道后面都发） */
+#define AD7606_HEX_TAIL      0       /* 1=整帧最后再补 1 字节帧尾（已有分隔符时一般不需要） */
+#define AD7606_HEX_TAIL_BYTE 0xFAu   /* 帧尾字节值 */
+
+/* ---- 开机文本 ---- */
+#define AD7606_BOOT_MSG      1       /* 1=开机打印 "AD7606 ready, clk=72MHz"
+                                        0=不打印（纯二进制接收端建议设 0） */
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -196,61 +214,122 @@ static uint8_t ad_u32_to_ascii(char *buf, uint32_t v)
   return n;
 }
 
-/* 8 通道码值 → 一行文本 "V1,V2,...,V8\r\n"
-   AD7606_PRINT_RAW=1 打印原始码（调试用，能区分 0 / -1 / 真实数据）
-   AD7606_PRINT_RAW=0 打印 mV（整数截断，码值 1 也会显示 0，容易误判） */
+/* 一个通道的值 → 文本
+ *   AD7606_PRINT_MM = 1 → 打印距离 mm（保留 1 位小数）
+ *   AD7606_PRINT_MM = 0 → 打印原始码 / mV（由 AD7606_PRINT_RAW 决定）
+ *
+ * 标定（最小二乘，V 单位 mV，D 单位 mm）：
+ *   数据： D = [100, 150, 200]        V = [51, 105, 150]
+ *   拟合： V = 0.99·D − 46.5         (R² = 0.9973，残差 −1.5 / +3 / −1.5 mV)
+ *   反解： D = (V − (−46.5)) / 0.99 = (V + 46.5) / 0.99
+ *   灵敏度 0.99 mV/mm ≈ 1 mV/mm；该式仅在标定区间（约 50~250 mm）可信，外推不可靠
+ */
+static uint16_t ad7606_put_one(char *buf, int16_t code)
+{
+  uint16_t n = 0u;
+#if (AD7606_PRINT_MM)
+  float   mv;
+  float   d;
+  int32_t d10;
+//距离解算部分
+  mv = (float)code * ((float)AD7606_FS_MV / 32768.0f);   /* 码值 → mV */
+  d  = (mv - AD7606_CAL_B) / AD7606_CAL_A;               /* 反解距离 mm */
+  if (d < 0.0f) { d = 0.0f; }                            /* 线性区外钳到 0 */
+  d10 = (int32_t)(d * 10.0f + 0.5f);                     /* 换 0.1mm 并四舍五入 */
+//发ascil还是标准浮点帧
+  #if (AD7606_SEND_HEX_DATA == 0)
+    n = (uint16_t)(n + ad_u32_to_ascii(&buf[n], (uint32_t)(d10 / 10)));
+    buf[n++] = '.';
+    buf[n++] = (char)('0' + (uint8_t)(d10 % 10));
+  #else
+    /* 二进制帧：每通道 4 字节
+       [0] 整数毫米 高字节   [1] 整数毫米 低字节
+       [2] 小数位高字节（恒为 0）   [3] 小数位（0~9，单位 0.1mm）
+       PC 端解析： mm = (b[0]<<8)|b[1];  d = mm + b[3]/10.0            */
+    {
+      uint16_t mm = (uint16_t)(d10 / 10);      /* 整数毫米 */
+      uint8_t  fr = (uint8_t)(d10 % 10);       /* 0.1mm 小数位 0~9 */
+      buf[n++] = (char)(uint8_t)(mm >> 8u);    /* [0] 大端高字节 */
+      buf[n++] = (char)(uint8_t)(mm & 0xFFu);  /* [1] 大端低字节 */
+      buf[n++] = (char)(uint8_t)(fr >> 8u);    /* [2] 恒为 0 */
+      buf[n++] = (char)(uint8_t)(fr & 0xFFu);  /* [3] 小数位 */
+      /* 注意：分隔符(0xFA)不在这里发，由 ad7606_format() 在每个通道后统一追加，
+         这样 ASCII 模式下同一个位置放的是逗号，两种模式结构一致 */
+    }
+  #endif
+#else
+  int32_t v;
+
+  #if (AD7606_PRINT_RAW)
+  v = (int32_t)code;                                     /* 原始码 */
+  #else
+  v = ((int32_t)code * AD7606_FS_MV) / 32768;            /* 码值 → mV */
+  #endif
+  if (v < 0) { buf[n++] = '-'; v = -v; }
+  n = (uint16_t)(n + ad_u32_to_ascii(&buf[n], (uint32_t)v));
+#endif
+  return n;
+}
+
+/* 组一行/一帧数据：
+   AD7606_AIN_CHANNEL = 0   → 8 个通道
+   AD7606_AIN_CHANNEL = 1~8 → 只输出该通道
+   字段内容由 AD7606_PRINT_MM 决定（mm / mV / 原始码）；
+   分隔符/行尾由 AD7606_SEND_HEX_DATA 决定：
+     ASCII 模式 → 字段间逗号 + "\r\n" 结尾
+     HEX 模式   → 可选帧头(AA 55) + 每通道 4 字节 + 每通道 1 字节分隔符(0xFA)
+                  + 可选整帧帧尾；均无 \r\n                                   */
 static uint16_t ad7606_format(char *buf, const int16_t *raw)
 {
   uint16_t n = 0u;
   uint8_t  i;
-  int32_t  v;
 
-
-  
-#if (AD7606_AIN_CHANNEL == 0)
-    for (i = 0u; i < AD7606_CH_NUM; i++)
-    {
-  #if (AD7606_PRINT_RAW)
-      v = (int32_t)raw[i];                                /* 原始码 */
-  #else
-      v = ((int32_t)raw[i] * AD7606_FS_MV) / 32768;       /* 码值 → mV */
+#if (AD7606_SEND_HEX_DATA)
+  #if (AD7606_HEX_HEAD)
+  buf[n++] = (char)0xAAu;                      /* 帧头 高字节 */
+  buf[n++] = (char)0x55u;                      /* 帧头 低字节 */
   #endif
-      if (v < 0) { buf[n++] = '-'; v = -v; }
-      n = (uint16_t)(n + ad_u32_to_ascii(&buf[n], (uint32_t)v));
-      if (i < (uint8_t)(AD7606_CH_NUM - 1u))
-      {
-        buf[n++] = ',';
-      }
-      else
-      {
-        buf[n++] = '\r';
-        buf[n++] = '\n';
-      }
-    }
-    return n;
-  #else   /* 单通道模式：只发送 AD7606_AIN_CHANNEL 指定的那一路 */
-    if ((AD7606_AIN_CHANNEL >= 1) && (AD7606_AIN_CHANNEL <= AD7606_CH_NUM))
-    {
-      i = (uint8_t)(AD7606_AIN_CHANNEL - 1u);        /* 通道号 1~8 → 数组下标 0~7 */
-  #if (AD7606_PRINT_RAW)
-      v = (int32_t)raw[i];                           /* 原始码 */
-  #else
-      v = ((int32_t)raw[i] * AD7606_FS_MV) / 32768;  /* 码值 → mV */
-  #endif
-      if (v < 0) { buf[n++] = '-'; v = -v; }         /* 处理负值 */
-      n = (uint16_t)(n + ad_u32_to_ascii(&buf[n], (uint32_t)v));  /* 无符号转 ASCII */
-      buf[n++] = '\r';
-      buf[n++] = '\n';
-    }
-    else
-    {
-      /* 通道号配置越界：输出 0，避免读 raw[] 越界 */
-      buf[n++] = '0';
-      buf[n++] = '\r';
-      buf[n++] = '\n';
-    }
-    return n;
 #endif
+
+#if (AD7606_AIN_CHANNEL == 0)
+  for (i = 0u; i < AD7606_CH_NUM; i++)
+  {
+    n = (uint16_t)(n + ad7606_put_one(&buf[n], raw[i]));
+  #if (AD7606_SEND_HEX_DATA)
+    #if (AD7606_HEX_SEP)
+    buf[n++] = (char)(uint8_t)AD7606_HEX_SEP_BYTE;  /* 每通道数据后面的分隔符 */
+    #endif
+  #else
+    if (i < (uint8_t)(AD7606_CH_NUM - 1u)) { buf[n++] = ','; }
+  #endif
+  }
+#else
+  if ((AD7606_AIN_CHANNEL >= 1) && (AD7606_AIN_CHANNEL <= AD7606_CH_NUM))
+  {
+    i = (uint8_t)(AD7606_AIN_CHANNEL - 1u);      /* 通道号 1~8 → 数组下标 0~7 */
+    n = (uint16_t)(n + ad7606_put_one(&buf[n], raw[i]));
+  }
+  else
+  {
+    /* 通道号配置越界：按码值 0 输出，避免读 raw[] 越界 */
+    n = (uint16_t)(n + ad7606_put_one(&buf[n], 0));
+  }
+  #if (AD7606_SEND_HEX_DATA)
+    #if (AD7606_HEX_SEP)
+    buf[n++] = (char)(uint8_t)AD7606_HEX_SEP_BYTE;  /* 单路也跟一个分隔符 */
+    #endif
+  #endif
+#endif
+
+#if (AD7606_SEND_HEX_DATA == 0)
+  buf[n++] = '\r';
+  buf[n++] = '\n';
+#else
+  #if (AD7606_HEX_TAIL)
+  buf[n++] = (char)(uint8_t)AD7606_HEX_TAIL_BYTE;   /* 帧尾（整帧只发一次） */
+  #endif
+#endif
+  return n;
 }
 /* USER CODE END 0 */
 
@@ -301,6 +380,7 @@ int main(void)
   (void)ad7606_read(adc_spi_data);   /* 丢掉复位后的前两组数据 */
   (void)ad7606_read(adc_spi_data);
 
+#if (AD7606_BOOT_MSG)
   HAL_UART_Transmit(&huart1, (uint8_t *)"AD7606 ready, clk=", 18u, 100u);
   {
     /* 开机自检：把系统时钟打出来（72 = HSE 正常；不是 72 说明晶振/分频有问题）
@@ -313,6 +393,7 @@ int main(void)
     tx_line[n++] = '\n';
     HAL_UART_Transmit(&huart1, (uint8_t *)tx_line, n, 100u);
   }
+#endif  /* AD7606_BOOT_MSG */
   t_next = HAL_GetTick();
   /* USER CODE END 2 */
 
