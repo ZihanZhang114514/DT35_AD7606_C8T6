@@ -219,3 +219,25 @@ MDK-ARM\DT35_AD7606_C8T6.uvprojx
 - [ ] 8 路采集时需 128 个 SCLK；只用单路时可在 16 个 SCLK 后拉高 CS，采集时间省 8 倍
 - [ ] LCD 接口已预留（PB5~PB9），驱动未实现
 - [ ] `Drivers/CMSIS/DSP` 对本项目无用，可移出版本库以精简仓库
+
+---
+
+## 11. 许可证
+
+本项目**自研代码与文档**采用 [**MIT License**](LICENSE) —— 可自由使用、修改、商用、再分发，只需保留版权声明。
+
+```
+Core/Src/main.c、Core/Inc/*.h、*.ioc、README.md、调试文档  →  MIT
+```
+
+仓库内的第三方组件**各自保留原许可**，不在 MIT 覆盖范围内：
+
+| 目录 | 组件 | 许可 |
+|---|---|---|
+| `Drivers/STM32F1xx_HAL_Driver/` | ST HAL 驱动 | BSD-3-Clause（或 ST 软件包条款） |
+| `Drivers/CMSIS/` | ARM CMSIS | Apache License 2.0 |
+| `Core/Src/system_stm32f1xx.c`、启动文件 | ST 模板 | 同 HAL |
+
+详见 [third-party-notices.md](third-party-notices.md)。
+
+本项目**不含**任何芯片厂商（ADI / 康威）的原始驱动或资料；AD7606 时序依据公开数据手册独立实现。
