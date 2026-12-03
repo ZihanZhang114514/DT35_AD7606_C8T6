@@ -46,14 +46,18 @@
                                      用万用表 DC 档量 CA / RD 脚应读到 ≈1.6V，
                                      读到 0V 说明这根线没接到 MCU */
 #define AD7606_AIN_CHANNEL 1  /* 选择输入通道（1-8）,串口会只发送对应通道数据 （0是全发送）*/
-#define AD7606_SEND_HEX_DATA 0 /* 1=串口发送十六进制帧（给达妙板）；0=发送ASCII数据 */
+#define AD7606_MULTI_CHANNEL 1 /* 是否使用多通道输出
+								（只有AD7606_AIN_CHANNEL为1时才使能） 
+								（若使能，则读取全局数组static uint8_t channels，根据0~7元素的0/1确定是否读取）
+								（使能后，若为十六进制模式，则在每个4 bytes数据之间加入间隔字节，间隔字节由AD7606_HEX_GAP_BYTE决定）
+								（若为ascil模式，则直接在不同通道的距离间加入半角逗号）*/
+#define AD7606_SEND_HEX_DATA 1 /* 1=串口发送十六进制帧（给达妙板）；0=发送ASCII数据 */
 
-/* ---- 二进制帧的头 / 字段分隔符 / 帧尾（仅 AD7606_SEND_HEX_DATA=1 时编译） ---- */
-#define AD7606_HEX_HEAD      1       /* 1=每帧最前面发 2 字节帧头 0xAA 0x55 */
-#define AD7606_HEX_SEP       1       /* 1=每个通道的数据后面跟 1 字节分隔符 */
-#define AD7606_HEX_SEP_BYTE  0xFAu   /* 分隔符字节值（每通道后面都发） */
-#define AD7606_HEX_TAIL      0       /* 1=整帧最后再补 1 字节帧尾（已有分隔符时一般不需要） */
-#define AD7606_HEX_TAIL_BYTE 0xFAu   /* 帧尾字节值 */
+/* ---- 二进制帧结构 ----
+   帧头 3 字节、帧尾 2 字节、数据块分隔符 1 字节，内容由下面三个变量决定
+   （见 USER CODE PV 段的 hex_frame_head[3] / hex_frame_tail[2] / hex_sep_byte） */
+#define AD7606_HEX_CH_CNT    1      /* 1=帧头后加 1 字节"本帧通道数"（仅 HEX 模式）
+                                       接收端据此自适应帧长：单路=01，8 路=08，多通道=掩码里 1 的个数 */
 
 /* ---- 开机文本 ---- */
 #define AD7606_BOOT_MSG      1       /* 1=开机打印 "AD7606 ready, clk=72MHz"
@@ -74,6 +78,17 @@ PCD_HandleTypeDef hpcd_USB_FS;
 int16_t  adc_spi_data[8] = {0};   /* 8 通道原始码（二进制补码） */
 static char     tx_line[80];      /* 串口输出行缓冲 */
 static uint32_t t_next;           /* 下一个采样时刻 */
+#if (AD7606_MULTI_CHANNEL && (AD7606_AIN_CHANNEL == 1))
+static uint8_t channels[8] = {1,1,1,0,0,0,0,0};   /* 多通道掩码：channels[n]=1 表示发送 V(n+1)，
+                                                     仅当 AD7606_MULTI_CHANNEL=1 且 AD7606_AIN_CHANNEL=1 时生效 */
+#endif
+
+#if (AD7606_SEND_HEX_DATA)
+/* ---- HEX 帧的三组字节：改这里就改了帧头/帧尾/分隔符（单通道与多通道统一使用） ---- */
+static uint8_t hex_frame_head[3] = {0xAAu, 0x55u, 0xAAu};  /* 帧头 3 字节 */
+static uint8_t hex_frame_tail[2] = {0x0Du, 0x0Au};         /* 帧尾 2 字节（默认 CRLF，串口助手可按行显示） */
+static uint8_t hex_sep_byte     = 0xFAu;                   /* 数据块分隔符 1 字节 */
+#endif
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -279,26 +294,86 @@ static uint16_t ad7606_put_one(char *buf, int16_t code)
      ASCII 模式 → 字段间逗号 + "\r\n" 结尾
      HEX 模式   → 可选帧头(AA 55) + 每通道 4 字节 + 每通道 1 字节分隔符(0xFA)
                   + 可选整帧帧尾；均无 \r\n                                   */
+/* 组一行/一帧数据：
+   通道选择优先级（自上而下）：
+     ① AD7606_MULTI_CHANNEL=1 且 AD7606_AIN_CHANNEL=1 → 按 channels[] 掩码挑通道
+     ② AD7606_AIN_CHANNEL = 0                        → 8 路全发
+     ③ AD7606_AIN_CHANNEL = 1~8                      → 只发该通道
+
+   HEX 帧结构（单通道 / 多通道统一）：
+     [帧头 3B] [通道数 1B] [数据 4B] [分隔符 1B] [数据 4B] [分隔符 1B] … [帧尾 2B]
+     帧头/帧尾/分隔符的字节内容分别由 hex_frame_head[3] / hex_frame_tail[2] / hex_sep_byte 决定
+     帧长 = 3 + 1 + N×5 + 2 = 6 + 5N   （N = 本帧通道数；单路 11B、3 路 21B、8 路 46B）
+
+   ASCII 模式：逗号分隔（不跟尾逗号）+ "\r\n" 结尾，不使用上面三组字节 */
 static uint16_t ad7606_format(char *buf, const int16_t *raw)
 {
   uint16_t n = 0u;
   uint8_t  i;
 
 #if (AD7606_SEND_HEX_DATA)
-  #if (AD7606_HEX_HEAD)
-  buf[n++] = (char)0xAAu;                      /* 帧头 高字节 */
-  buf[n++] = (char)0x55u;                      /* 帧头 低字节 */
+  /* ---- 帧头：3 字节 ---- */
+  for (i = 0u; i < 3u; i++)
+  {
+    buf[n++] = (char)hex_frame_head[i];
+  }
+
+  /* ---- 通道数：1 字节 ---- */
+  #if (AD7606_HEX_CH_CNT)
+  {
+    uint8_t cnt;
+  #if (AD7606_MULTI_CHANNEL && (AD7606_AIN_CHANNEL == 1))
+    cnt = 0u;
+    for (i = 0u; i < AD7606_CH_NUM; i++)
+    {
+      if (channels[i] != 0u) { cnt++; }        /* 数一遍掩码里为 1 的通道 */
+    }
+    if (cnt == 0u) { cnt = 1u; }               /* 掩码全 0 时下面会补发 1 个 0 */
+  #elif (AD7606_AIN_CHANNEL == 0)
+    cnt = (uint8_t)AD7606_CH_NUM;              /* 8 路全发 */
+  #else
+    cnt = 1u;                                  /* 单路 */
+  #endif
+    buf[n++] = (char)cnt;
+  }
   #endif
 #endif
 
-#if (AD7606_AIN_CHANNEL == 0)
+#if (AD7606_MULTI_CHANNEL && (AD7606_AIN_CHANNEL == 1))
+  /* ---------- 多通道模式：按 channels[0~7] 掩码挑选要发送的通道 ---------- */
+  {
+    uint8_t sent = 0u;                         /* 本帧已发送的通道数 */
+
+    for (i = 0u; i < AD7606_CH_NUM; i++)
+    {
+      if (channels[i] == 0u) { continue; }      /* 该通道不发送 */
+
+    #if (AD7606_SEND_HEX_DATA == 0)
+      if (sent != 0u) { buf[n++] = ','; }       /* ASCII：只在数据之间加逗号 */
+    #endif
+
+      n = (uint16_t)(n + ad7606_put_one(&buf[n], raw[i]));
+      sent++;
+
+    #if (AD7606_SEND_HEX_DATA)
+      buf[n++] = (char)hex_sep_byte;            /* HEX：每块数据后面跟 1 字节分隔符 */
+    #endif
+    }
+
+    if (sent == 0u)                             /* 掩码全为 0：发一个 0，避免空数据帧 */
+    {
+      n = (uint16_t)(n + ad7606_put_one(&buf[n], 0));
+    #if (AD7606_SEND_HEX_DATA)
+      buf[n++] = (char)hex_sep_byte;
+    #endif
+    }
+  }
+#elif (AD7606_AIN_CHANNEL == 0)
   for (i = 0u; i < AD7606_CH_NUM; i++)
   {
     n = (uint16_t)(n + ad7606_put_one(&buf[n], raw[i]));
   #if (AD7606_SEND_HEX_DATA)
-    #if (AD7606_HEX_SEP)
-    buf[n++] = (char)(uint8_t)AD7606_HEX_SEP_BYTE;  /* 每通道数据后面的分隔符 */
-    #endif
+    buf[n++] = (char)hex_sep_byte;              /* 每通道数据后面的分隔符 */
   #else
     if (i < (uint8_t)(AD7606_CH_NUM - 1u)) { buf[n++] = ','; }
   #endif
@@ -315,19 +390,17 @@ static uint16_t ad7606_format(char *buf, const int16_t *raw)
     n = (uint16_t)(n + ad7606_put_one(&buf[n], 0));
   }
   #if (AD7606_SEND_HEX_DATA)
-    #if (AD7606_HEX_SEP)
-    buf[n++] = (char)(uint8_t)AD7606_HEX_SEP_BYTE;  /* 单路也跟一个分隔符 */
-    #endif
+    buf[n++] = (char)hex_sep_byte;              /* 单路也跟一个分隔符 */
   #endif
 #endif
 
-#if (AD7606_SEND_HEX_DATA == 0)
+#if (AD7606_SEND_HEX_DATA)
+  /* ---- 帧尾：2 字节 ---- */
+  buf[n++] = (char)hex_frame_tail[0];
+  buf[n++] = (char)hex_frame_tail[1];
+#else
   buf[n++] = '\r';
   buf[n++] = '\n';
-#else
-  #if (AD7606_HEX_TAIL)
-  buf[n++] = (char)(uint8_t)AD7606_HEX_TAIL_BYTE;   /* 帧尾（整帧只发一次） */
-  #endif
 #endif
   return n;
 }
