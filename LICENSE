@@ -19,21 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-本 MIT 许可仅适用于本仓库中由本项目作者编写的代码与文档，主要包括：
-
-  Core/Src/main.c            （AD7606 驱动、帧组包、标定换算）
-  Core/Src/stm32f1xx_it.c    （中断服务，含作者修改）
-  Core/Src/stm32f1xx_hal_msp.c
-  Core/Inc/*.h               （引脚宏等作者修改部分）
-  README.md
-  AD7606调试记录.md
-  AD7606数据帧使用说明.md
-  DT35_AD7606_C8T6.ioc       （作者配置）
-
-以下第三方组件**不适用**本 MIT 许可，各自遵循上游许可（详见 third-party-notices.md）：
-
-  Drivers/STM32F1xx_HAL_Driver/   STMicroelectronics —— BSD-3-Clause（或 ST 软件包条款）
-  Drivers/CMSIS/                  ARM Limited        —— Apache License 2.0

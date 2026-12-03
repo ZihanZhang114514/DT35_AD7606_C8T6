@@ -3,6 +3,24 @@
 本项目采用 **MIT** 许可（见 [LICENSE](LICENSE)），但仓库中包含的以下第三方组件
 **不属于** MIT 许可范围，各自保留原有版权与许可，请遵守其条款。
 
+## MIT 的适用范围
+
+`LICENSE` 中的 MIT 许可适用于本项目中由作者编写的代码与文档，主要包括：
+
+```
+Core/Src/main.c            AD7606 驱动、帧组包、标定换算
+Core/Src/stm32f1xx_it.c    中断服务（含作者修改）
+Core/Src/stm32f1xx_hal_msp.c
+Core/Inc/*.h               引脚宏等作者修改部分
+DT35_AD7606_C8T6.ioc       CubeMX 配置
+README.md
+AD7606调试记录.md
+AD7606数据帧使用说明.md
+```
+
+> `LICENSE` 特意保持为**纯净的 MIT 模板**（不含附加说明），这样 GitHub 才能正确识别为
+> `MIT License`。适用范围的说明放在本文件中。
+
 | 目录 / 文件 | 组件 | 版权 | 许可 |
 |---|---|---|---|
 | `Drivers/STM32F1xx_HAL_Driver/` | STM32F1 HAL 驱动 | © 2016 STMicroelectronics | **BSD-3-Clause**（或 ST 软件包 `Package_license` 中的条款） |
