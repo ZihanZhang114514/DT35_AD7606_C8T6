@@ -36,22 +36,26 @@
 #define AD7606_PERIOD_MS    10    /* 采样周期 10ms → 100Hz */
 #define AD7606_PRINT_RAW    0     /* 1=串口打印原始码（调试用）；0=打印 mV
                                      —— 仅在 AD7606_PRINT_MM=0 时有效 */
-#define AD7606_PRINT_MM     1     /* 0=按 AD7606_PRINT_RAW 打印（原始码 / mV）
+#define AD7606_PRINT_MM     0     /* 0=按 AD7606_PRINT_RAW 打印（原始码 / mV）
                                      1=直接打印距离（mm，1 位小数） */
-/* 标定系数（最小二乘拟合，见下方 ad7606_put_one 注释） */
-#define AD7606_CAL_A        (0.99f)    /* V(mV) = A × D(mm) + B 的斜率 */
-#define AD7606_CAL_B        (-46.5f)   /* 截距 */
+/* 标定系数：二次多项式（最小二乘拟合，输入 V 单位 mV，输出 D 单位 mm）
+ *   D = a2·V² + a1·V + a0   ≡   Horner: (a2·V + a1)·V + a0
+ *   拟合区间：V = −10.4 ~ 699.2 mV（对应约 52.9 ~ 753.1 mm）
+ *   区间外属于外推，结果不可信                                                        */
+#define AD7606_CAL_A2       (4.37852495e-5f)   /* V² 系数 */
+#define AD7606_CAL_A1       (0.956544768f)     /* V  系数 */
+#define AD7606_CAL_A0       (62.8477975f)      /* 常数项 */
 #define AD7606_WAVE_TEST    0    /* 1=开机先输出 3 秒测试波形：
                                      CONVST 1kHz 方波 + SCLK 持续输出，
                                      用万用表 DC 档量 CA / RD 脚应读到 ≈1.6V，
                                      读到 0V 说明这根线没接到 MCU */
 #define AD7606_AIN_CHANNEL 1  /* 选择输入通道（1-8）,串口会只发送对应通道数据 （0是全发送）*/
-#define AD7606_MULTI_CHANNEL 1 /* 是否使用多通道输出
+#define AD7606_MULTI_CHANNEL 0 /* 是否使用多通道输出
 								（只有AD7606_AIN_CHANNEL为1时才使能） 
 								（若使能，则读取全局数组static uint8_t channels，根据0~7元素的0/1确定是否读取）
 								（使能后，若为十六进制模式，则在每个4 bytes数据之间加入间隔字节，间隔字节由AD7606_HEX_GAP_BYTE决定）
 								（若为ascil模式，则直接在不同通道的距离间加入半角逗号）*/
-#define AD7606_SEND_HEX_DATA 1 /* 1=串口发送十六进制帧（给达妙板）；0=发送ASCII数据 */
+#define AD7606_SEND_HEX_DATA 0 /* 1=串口发送十六进制帧（给达妙板）；0=发送ASCII数据 */
 
 /* ---- 二进制帧结构 ----
    帧头 3 字节、帧尾 2 字节、数据块分隔符 1 字节，内容由下面三个变量决定
@@ -233,11 +237,15 @@ static uint8_t ad_u32_to_ascii(char *buf, uint32_t v)
  *   AD7606_PRINT_MM = 1 → 打印距离 mm（保留 1 位小数）
  *   AD7606_PRINT_MM = 0 → 打印原始码 / mV（由 AD7606_PRINT_RAW 决定）
  *
- * 标定（最小二乘，V 单位 mV，D 单位 mm）：
- *   数据： D = [100, 150, 200]        V = [51, 105, 150]
- *   拟合： V = 0.99·D − 46.5         (R² = 0.9973，残差 −1.5 / +3 / −1.5 mV)
- *   反解： D = (V − (−46.5)) / 0.99 = (V + 46.5) / 0.99
- *   灵敏度 0.99 mV/mm ≈ 1 mV/mm；该式仅在标定区间（约 50~250 mm）可信，外推不可靠
+ * 标定（二次多项式最小二乘，V 单位 mV，D 单位 mm）：
+ *   拟合式： D = a2·V² + a1·V + a0
+ *            a2 = 4.37852495e-5,  a1 = 0.956544768,  a0 = 62.8477975
+ *   Horner ： D = (a2·V + a1)·V + a0          ← 代码用的就是这个形式
+ *   区间   ： V = −10.4 ~ 699.2 mV（约 52.9 ~ 753.1 mm），区间外为外推，不可信
+ *   参考点 ： V=0    → 62.8 mm      V=200 mV → 255.9 mm
+ *            V=400  → 452.5 mm      V=699.2  → 753.1 mm
+ *            V=1820 → 1950.9 mm（悬空通道的假值）
+ *            V=5000 → 5940.2 mm（±5V 量程饱和）
  */
 static uint16_t ad7606_put_one(char *buf, int16_t code)
 {
@@ -248,8 +256,8 @@ static uint16_t ad7606_put_one(char *buf, int16_t code)
   int32_t d10;
 //距离解算部分
   mv = (float)code * ((float)AD7606_FS_MV / 32768.0f);   /* 码值 → mV */
-  d  = (mv - AD7606_CAL_B) / AD7606_CAL_A;               /* 反解距离 mm */
-  if (d < 0.0f) { d = 0.0f; }                            /* 线性区外钳到 0 */
+  d  = (AD7606_CAL_A2 * mv + AD7606_CAL_A1) * mv + AD7606_CAL_A0;  /* 二次标定（Horner） */
+  if (d < 0.0f) { d = 0.0f; }                            /* 负值钳到 0 */
   d10 = (int32_t)(d * 10.0f + 0.5f);                     /* 换 0.1mm 并四舍五入 */
 //发ascil还是标准浮点帧
   #if (AD7606_SEND_HEX_DATA == 0)
