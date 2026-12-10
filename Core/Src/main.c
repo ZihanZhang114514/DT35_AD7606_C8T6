@@ -21,7 +21,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include <string.h>          /* memcpy：把 float 的 4 个字节原样搬进发送缓冲 */
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -36,7 +36,7 @@
 #define AD7606_PERIOD_MS    10    /* 采样周期 10ms → 100Hz */
 #define AD7606_PRINT_RAW    0     /* 1=串口打印原始码（调试用）；0=打印 mV
                                      —— 仅在 AD7606_PRINT_MM=0 时有效 */
-#define AD7606_PRINT_MM     0     /* 0=按 AD7606_PRINT_RAW 打印（原始码 / mV）
+#define AD7606_PRINT_MM     1     /* 0=按 AD7606_PRINT_RAW 打印（原始码 / mV）
                                      1=直接打印距离（mm，1 位小数） */
 /* 标定系数：二次多项式（最小二乘拟合，输入 V 单位 mV，输出 D 单位 mm）
  *   D = a2·V² + a1·V + a0   ≡   Horner: (a2·V + a1)·V + a0
@@ -55,7 +55,7 @@
 								（若使能，则读取全局数组static uint8_t channels，根据0~7元素的0/1确定是否读取）
 								（使能后，若为十六进制模式，则在每个4 bytes数据之间加入间隔字节，间隔字节由AD7606_HEX_GAP_BYTE决定）
 								（若为ascil模式，则直接在不同通道的距离间加入半角逗号）*/
-#define AD7606_SEND_HEX_DATA 0 /* 1=串口发送十六进制帧（给达妙板）；0=发送ASCII数据 */
+#define AD7606_SEND_HEX_DATA 1 /* 1=串口发送十六进制帧（给达妙板）；0=发送ASCII数据 */
 
 /* ---- 二进制帧结构 ----
    帧头 3 字节、帧尾 2 字节、数据块分隔符 1 字节，内容由下面三个变量决定
@@ -253,32 +253,24 @@ static uint16_t ad7606_put_one(char *buf, int16_t code)
 #if (AD7606_PRINT_MM)
   float   mv;
   float   d;
-  int32_t d10;
 //距离解算部分
   mv = (float)code * ((float)AD7606_FS_MV / 32768.0f);   /* 码值 → mV */
   d  = (AD7606_CAL_A2 * mv + AD7606_CAL_A1) * mv + AD7606_CAL_A0;  /* 二次标定（Horner） */
   if (d < 0.0f) { d = 0.0f; }                            /* 负值钳到 0 */
-  d10 = (int32_t)(d * 10.0f + 0.5f);                     /* 换 0.1mm 并四舍五入 */
-//发ascil还是标准浮点帧
+//发 ascii 还是标准 4 字节 float
   #if (AD7606_SEND_HEX_DATA == 0)
+  {
+    int32_t d10 = (int32_t)(d * 10.0f + 0.5f);           /* 0.1mm 四舍五入 */
     n = (uint16_t)(n + ad_u32_to_ascii(&buf[n], (uint32_t)(d10 / 10)));
     buf[n++] = '.';
     buf[n++] = (char)('0' + (uint8_t)(d10 % 10));
+  }
   #else
-    /* 二进制帧：每通道 4 字节
-       [0] 整数毫米 高字节   [1] 整数毫米 低字节
-       [2] 小数位高字节（恒为 0）   [3] 小数位（0~9，单位 0.1mm）
-       PC 端解析： mm = (b[0]<<8)|b[1];  d = mm + b[3]/10.0            */
-    {
-      uint16_t mm = (uint16_t)(d10 / 10);      /* 整数毫米 */
-      uint8_t  fr = (uint8_t)(d10 % 10);       /* 0.1mm 小数位 0~9 */
-      buf[n++] = (char)(uint8_t)(mm >> 8u);    /* [0] 大端高字节 */
-      buf[n++] = (char)(uint8_t)(mm & 0xFFu);  /* [1] 大端低字节 */
-      buf[n++] = (char)(uint8_t)(fr >> 8u);    /* [2] 恒为 0 */
-      buf[n++] = (char)(uint8_t)(fr & 0xFFu);  /* [3] 小数位 */
-      /* 注意：分隔符(0xFA)不在这里发，由 ad7606_format() 在每个通道后统一追加，
-         这样 ASCII 模式下同一个位置放的是逗号，两种模式结构一致 */
-    }
+    /* 二进制帧：每通道 4 字节 IEEE-754 float32（距离，单位 mm，小端）
+       Cortex-M 是小端，直接把内存里的 4 个字节搬过去，与 PC 的 struct.unpack('<f') 对应。
+       注意：buf 是 char 数组、可能非 4 字节对齐，必须用 memcpy，不能做强转 */
+    memcpy(&buf[n], &d, sizeof(float));
+    n = (uint16_t)(n + sizeof(float));
   #endif
 #else
   int32_t v;
