@@ -22,6 +22,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include <string.h>          /* memcpy：把 float 的 4 个字节原样搬进发送缓冲 */
+#include "ad7606_conf.h"     /* 全部可调参数：宏 + 标定结构体 + 帧字节数组 */
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -31,41 +32,13 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define AD7606_CH_NUM       8     /* AD7606 是 8 通道 */
-#define AD7606_FS_MV        5000  /* ±5V 量程（RANGE=0）时满量程 5000mV */
-#define AD7606_PERIOD_MS    10    /* 采样周期 10ms → 100Hz */
-#define AD7606_PRINT_RAW    0     /* 1=串口打印原始码（调试用）；0=打印 mV
-                                     —— 仅在 AD7606_PRINT_MM=0 时有效 */
-#define AD7606_PRINT_MM     1     /* 0=按 AD7606_PRINT_RAW 打印（原始码 / mV）
-                                     1=直接打印距离（mm，1 位小数） */
-/* 标定系数：二次多项式（最小二乘拟合，输入 V 单位 mV，输出 D 单位 mm）
- *   D = a2·V² + a1·V + a0   ≡   Horner: (a2·V + a1)·V + a0
- *   拟合区间：V = −10.4 ~ 699.2 mV（对应约 52.9 ~ 753.1 mm）
- *   区间外属于外推，结果不可信                                                        */
-#define AD7606_CAL_A2       (4.37852495e-5f)   /* V² 系数 */
-#define AD7606_CAL_A1       (0.956544768f)     /* V  系数 */
-#define AD7606_CAL_A0       (62.8477975f)      /* 常数项 */
-#define AD7606_WAVE_TEST    0    /* 1=开机先输出 3 秒测试波形：
-                                     CONVST 1kHz 方波 + SCLK 持续输出，
-                                     用万用表 DC 档量 CA / RD 脚应读到 ≈1.6V，
-                                     读到 0V 说明这根线没接到 MCU */
-#define AD7606_AIN_CHANNEL 1  /* 选择输入通道（1-8）,串口会只发送对应通道数据 （0是全发送）*/
-#define AD7606_MULTI_CHANNEL 0 /* 是否使用多通道输出
-								（只有AD7606_AIN_CHANNEL为1时才使能） 
-								（若使能，则读取全局数组static uint8_t channels，根据0~7元素的0/1确定是否读取）
-								（使能后，若为十六进制模式，则在每个4 bytes数据之间加入间隔字节，间隔字节由AD7606_HEX_GAP_BYTE决定）
-								（若为ascil模式，则直接在不同通道的距离间加入半角逗号）*/
-#define AD7606_SEND_HEX_DATA 1 /* 1=串口发送十六进制帧（给达妙板）；0=发送ASCII数据 */
-
-/* ---- 二进制帧结构 ----
-   帧头 3 字节、帧尾 2 字节、数据块分隔符 1 字节，内容由下面三个变量决定
-   （见 USER CODE PV 段的 hex_frame_head[3] / hex_frame_tail[2] / hex_sep_byte） */
-#define AD7606_HEX_CH_CNT    1      /* 1=帧头后加 1 字节"本帧通道数"（仅 HEX 模式）
-                                       接收端据此自适应帧长：单路=01，8 路=08，多通道=掩码里 1 的个数 */
-
-/* ---- 开机文本 ---- */
-#define AD7606_BOOT_MSG      1       /* 1=开机打印 "AD7606 ready, clk=72MHz"
-                                        0=不打印（纯二进制接收端建议设 0） */
+/* 本工程全部宏定义已迁移到 Core/Inc/ad7606_conf.h：
+ *   AD7606_CH_NUM / AD7606_FS_MV / AD7606_PERIOD_MS
+ *   AD7606_PRINT_RAW / AD7606_PRINT_MM
+ *   AD7606_WAVE_TEST / AD7606_AIN_CHANNEL / AD7606_MULTI_CHANNEL
+ *   AD7606_SEND_HEX_DATA / AD7606_HEX_CH_CNT / AD7606_BOOT_MSG
+ * 标定系数用结构体 struct Senser（sensor1 / sensor2，见 ad7606_conf.c）。
+ * 改参数请去这两个文件，不要在这里加。 */
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -79,20 +52,16 @@ UART_HandleTypeDef huart1;
 PCD_HandleTypeDef hpcd_USB_FS;
 
 /* USER CODE BEGIN PV */
+/* 运行期变量（可调参数都在 ad7606_conf.c 里） */
 int16_t  adc_spi_data[8] = {0};   /* 8 通道原始码（二进制补码） */
 static char     tx_line[80];      /* 串口输出行缓冲 */
 static uint32_t t_next;           /* 下一个采样时刻 */
-#if (AD7606_MULTI_CHANNEL && (AD7606_AIN_CHANNEL == 1))
-static uint8_t channels[8] = {1,1,1,0,0,0,0,0};   /* 多通道掩码：channels[n]=1 表示发送 V(n+1)，
-                                                     仅当 AD7606_MULTI_CHANNEL=1 且 AD7606_AIN_CHANNEL=1 时生效 */
-#endif
 
-#if (AD7606_SEND_HEX_DATA)
-/* ---- HEX 帧的三组字节：改这里就改了帧头/帧尾/分隔符（单通道与多通道统一使用） ---- */
-static uint8_t hex_frame_head[3] = {0xAAu, 0x55u, 0xAAu};  /* 帧头 3 字节 */
-static uint8_t hex_frame_tail[2] = {0x0Du, 0x0Au};         /* 帧尾 2 字节（默认 CRLF，串口助手可按行显示） */
-static uint8_t hex_sep_byte     = 0xFAu;                   /* 数据块分隔符 1 字节 */
-#endif
+/* 以下变量的实体定义在 ad7606_conf.c，这里只用 extern 声明（见 ad7606_conf.h）：
+ *   sensor1 / sensor2 / ad_sensor   —— 标定系数与当前传感器
+ *   hex_frame_head[3] / hex_frame_tail[2] / hex_sep_byte  —— 帧头/帧尾/分隔符
+ *   channels[8]                     —— 多通道发送掩码
+ */
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -237,15 +206,14 @@ static uint8_t ad_u32_to_ascii(char *buf, uint32_t v)
  *   AD7606_PRINT_MM = 1 → 打印距离 mm（保留 1 位小数）
  *   AD7606_PRINT_MM = 0 → 打印原始码 / mV（由 AD7606_PRINT_RAW 决定）
  *
- * 标定（二次多项式最小二乘，V 单位 mV，D 单位 mm）：
- *   拟合式： D = a2·V² + a1·V + a0
- *            a2 = 4.37852495e-5,  a1 = 0.956544768,  a0 = 62.8477975
- *   Horner ： D = (a2·V + a1)·V + a0          ← 代码用的就是这个形式
- *   区间   ： V = −10.4 ~ 699.2 mV（约 52.9 ~ 753.1 mm），区间外为外推，不可信
- *   参考点 ： V=0    → 62.8 mm      V=200 mV → 255.9 mm
- *            V=400  → 452.5 mm      V=699.2  → 753.1 mm
- *            V=1820 → 1950.9 mm（悬空通道的假值）
- *            V=5000 → 5940.2 mm（±5V 量程饱和）
+ * 标定（二次多项式，系数取自当前传感器结构体 ad_sensor，见 ad7606_conf.c）：
+ *   D = a2·V² + a1·V + a0   ≡   Horner: (a2·V + a1)·V + a0
+ *   sensor1：a2 = 4.37852495e-5, a1 = 0.956544768, a0 = 62.8477975
+ *            区间 V = −10.4 ~ 699.2 mV（约 52.9 ~ 753.1 mm），区间外为外推
+ *            参考点 V=0→62.8mm  V=200→255.9mm  V=400→452.5mm  V=699.2→753.1mm
+ *                   V=1820→1950.9mm（悬空假值）  V=5000→5940.2mm（±5V 饱和）
+ *   sensor2：a2 = 0（线性）, a1 = 0.99837116, a0 = 50.90022347
+ *   切换传感器：改 ad7606_conf.c 里的 `ad_sensor = &sensorN;`
  */
 static uint16_t ad7606_put_one(char *buf, int16_t code)
 {
@@ -255,7 +223,9 @@ static uint16_t ad7606_put_one(char *buf, int16_t code)
   float   d;
 //距离解算部分
   mv = (float)code * ((float)AD7606_FS_MV / 32768.0f);   /* 码值 → mV */
-  d  = (AD7606_CAL_A2 * mv + AD7606_CAL_A1) * mv + AD7606_CAL_A0;  /* 二次标定（Horner） */
+  /* 二次标定（Horner）：系数来自当前传感器 ad_sensor（ad7606_conf.c 的 sensor1/sensor2） */
+  d  = (ad_sensor->quadratic_coefficient * mv + ad_sensor->linear_coefficient) * mv
+       + ad_sensor->constant_term;
   if (d < 0.0f) { d = 0.0f; }                            /* 负值钳到 0 */
 //发 ascii 还是标准 4 字节 float
   #if (AD7606_SEND_HEX_DATA == 0)

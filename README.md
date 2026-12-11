@@ -59,17 +59,20 @@
 ## 3. 软件结构
 
 ```
-Core/Src/main.c
-├── USER CODE PD      ← 所有可配置宏（采样率、帧格式、标定系数…）
-├── USER CODE PV      ← 帧头/帧尾/分隔符三个字节变量 + 多通道掩码 channels[8]
+Core/Src/main.c                流程与算法（采集时序、组帧、发送）
+├── USER CODE PD      ← 已清空：全部宏迁到 Core/Inc/ad7606_conf.h
+├── USER CODE PV      ← 只留运行期变量（adc_spi_data / tx_line / t_next）
 ├── ad7606_reset()    ← 上电复位脉冲（RESET 高 ≥50ns 再拉低）
 ├── ad7606_set_os()   ← 过采样倍率设置（0~6）
 ├── ad7606_read_word()← 位操作读 16bit（模式 2：低电平期间采样）
 ├── ad7606_read()     ← CONVST → 延时 → CS 低 → 8×16bit → CS 高
 ├── ad_u32_to_ascii() ← 无符号整数 → ASCII
-├── ad7606_put_one()  ← 单通道值 → 文本/二进制（mm / mV / 原始码）
+├── ad7606_put_one()  ← 单通道值 → 文本 / float32（mm / mV / 原始码）
 ├── ad7606_format()   ← 组一帧：[帧头3B][通道数1B][N×(数据4B+分隔符1B)][帧尾2B]
 └── main()            ← 初始化 + 100 Hz 主循环
+
+Core/Inc/ad7606_conf.h        全部宏 + struct Senser + 参数 extern 声明
+Core/Src/ad7606_conf.c        参数实体：sensor1/sensor2/ad_sensor、帧头帧尾分隔符、channels[]
 ```
 
 **采集时序**：
@@ -81,37 +84,55 @@ CONVST 脉冲(低≥25ns → 上升沿)   →  固定延时 20µs（等转换完
 
 ---
 
-## 4. 可配置宏与帧字节变量
+## 4. 可配置参数（已拆到独立模块）
 
-### 4.1 宏（`main.c` 的 `USER CODE PD` 段）
+> 所有可调参数都集中在两个文件里，`main.c` 只放流程逻辑：
+>
+> | 文件 | 内容 |
+> |---|---|
+> | `Core/Inc/ad7606_conf.h` | **全部宏** + `struct Senser` 定义 + 变量 `extern` 声明 |
+> | `Core/Src/ad7606_conf.c` | **参数实体**：`sensor1` / `sensor2` / `ad_sensor`、帧头帧尾分隔符、`channels[]` |
+
+### 4.1 宏（`Core/Inc/ad7606_conf.h`）
 
 | 宏 | 当前值 | 作用 |
 |---|---|---|
 | `AD7606_PERIOD_MS` | 10 | 采样周期（10 → 100 Hz） |
 | `AD7606_AIN_CHANNEL` | 1 | 通道选择：`0`=8 路全发；`1~8`=只发该通道 |
-| `AD7606_MULTI_CHANNEL` | 1 | `1`=启用多通道掩码（需 `AIN_CHANNEL=1`），按 `channels[]` 挑通道 |
-| `AD7606_SEND_HEX_DATA` | 1 | `1`=二进制帧；`0`=ASCII 文本 |
+| `AD7606_MULTI_CHANNEL` | 0 | `1`=启用多通道掩码（需 `AIN_CHANNEL=1`），按 `channels[]` 挑通道 |
+| `AD7606_SEND_HEX_DATA` | 1 | `1`=二进制帧（float32）；`0`=ASCII 文本 |
 | `AD7606_HEX_CH_CNT` | 1 | `1`=帧头后加 1 字节"本帧通道数" |
 | `AD7606_PRINT_MM` | 1 | `1`=输出距离 mm；`0`=按 `PRINT_RAW` 输出 |
 | `AD7606_PRINT_RAW` | 0 | `PRINT_MM=0` 时有效：`1`=原始码，`0`=mV |
-| `AD7606_CAL_A2` / `_A1` / `_A0` | 4.3785e-5 / 0.95654 / 62.848 | 二次标定系数 |
 | `AD7606_BOOT_MSG` | 1 | 开机是否打印 `AD7606 ready, clk=72MHz` |
 | `AD7606_WAVE_TEST` | 0 | 开机 3 秒测试波形（线序自检用） |
 
-### 4.2 帧字节变量（`main.c` 的 `USER CODE PV` 段）
-
-帧头 3 字节、帧尾 2 字节、数据块分隔符 1 字节，**内容由这三个变量决定**，单通道与多通道统一使用：
+### 4.2 传感器标定结构体（`Core/Src/ad7606_conf.c`）
 
 ```c
-static uint8_t hex_frame_head[3] = {0xAA, 0x55, 0xAA};  /* 帧头 3 字节 */
-static uint8_t hex_frame_tail[2] = {0x0D, 0x0A};        /* 帧尾 2 字节（默认 CRLF） */
-static uint8_t hex_sep_byte     = 0xFA;                 /* 数据块分隔符 1 字节 */
+struct Senser {
+  float quadratic_coefficient;   /* 二次项 a2 */
+  float linear_coefficient;      /* 一次项 a1 */
+  float constant_term;           /* 常数项 a0 */
+};
+typedef struct Senser AD_Sensor_t;
+
+AD_Sensor_t sensor1 = {4.37852495e-5f, 0.956544768f, 62.8477975f};
+AD_Sensor_t sensor2 = {0.0f,          0.99837116f, 50.90022347f};
+
+AD_Sensor_t *ad_sensor = &sensor1;   /* 换传感器只改这一行 */
 ```
 
-多通道掩码（`AD7606_MULTI_CHANNEL=1` 时生效，`channels[n]=1` 表示发送 `V(n+1)`）：
+换算时用 `ad_sensor->quadratic_coefficient` 等字段（Horner 展开）。
+
+### 4.3 帧字节变量与通道掩码（`Core/Src/ad7606_conf.c`）
 
 ```c
-static uint8_t channels[8] = {1,1,1,0,0,0,0,0};   /* 当前：只发 V1/V2/V3 */
+uint8_t hex_frame_head[3] = {0xAA, 0x55, 0xAA};  /* 帧头 3 字节 */
+uint8_t hex_frame_tail[2] = {0x0D, 0x0A};        /* 帧尾 2 字节（CRLF） */
+uint8_t hex_sep_byte      = 0xFA;                /* 数据块分隔符 1 字节 */
+
+uint8_t channels[8] = {1,1,1,0,0,0,0,0};         /* 多通道掩码（MULTI_CHANNEL=1 时生效） */
 ```
 
 ### 常用配置场景
@@ -234,7 +255,8 @@ Horner（代码实现）：  D = (a2·V + a1)·V + a0
 |---|---|---|---|---|---|---|---|---|
 | **D (mm)** | 52.9 | **62.8** | 100.0 | 255.9 | 452.5 | 753.1 | 1950.9 | 5940.2 |
 
-改标定只需改 `AD7606_CAL_A2` / `AD7606_CAL_A1` / `AD7606_CAL_A0`。
+改标定只需改 `Core/Src/ad7606_conf.c` 里的传感器结构体（`sensor1` / `sensor2`），
+或改 `ad_sensor` 指针切换当前使用哪一组系数。
 
 **注意事项**
 

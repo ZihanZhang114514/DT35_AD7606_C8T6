@@ -400,6 +400,16 @@
               <FilePath>../Core/Src/main.c</FilePath>
             </File>
             <File>
+              <FileName>ad7606_conf.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/ad7606_conf.c</FilePath>
+            </File>
+            <File>
+              <FileName>ad7606_conf.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>../Core/Inc/ad7606_conf.h</FilePath>
+            </File>
+            <File>
               <FileName>stm32f1xx_it.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Core/Src/stm32f1xx_it.c</FilePath>
