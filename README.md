@@ -90,8 +90,8 @@ CONVST 脉冲(低≥25ns → 上升沿)   →  固定延时 20µs（等转换完
 >
 > | 文件 | 内容 |
 > |---|---|
-> | `Core/Inc/ad7606_conf.h` | **全部宏** + `struct Senser` 定义 + 变量 `extern` 声明 |
-> | `Core/Src/ad7606_conf.c` | **参数实体**：`sensor1` / `sensor2` / `ad_sensor`、帧头帧尾分隔符、`channels[]` |
+> | `Core/Inc/ad7606_conf.h` | **全部宏**（含通道启用表）+ `struct Senser` + 变量 `extern` 声明 |
+> | `Core/Src/ad7606_conf.c` | **参数实体**：`senser_1..8` / `ad_senser_ch[]` / `ad_sensor`、帧字节、`channels[]` + **编译期校验** |
 
 ### 4.1 宏（`Core/Inc/ad7606_conf.h`）
 
@@ -99,7 +99,8 @@ CONVST 脉冲(低≥25ns → 上升沿)   →  固定延时 20µs（等转换完
 |---|---|---|
 | `AD7606_PERIOD_MS` | 10 | 采样周期（10 → 100 Hz） |
 | `AD7606_AIN_CHANNEL` | 1 | 通道选择：`0`=8 路全发；`1~8`=只发该通道 |
-| `AD7606_MULTI_CHANNEL` | 0 | `1`=启用多通道掩码（需 `AIN_CHANNEL=1`），按 `channels[]` 挑通道 |
+| `AD7606_MULTI_CHANNEL` | 0 | `1`=启用多通道（需 `AIN_CHANNEL=1`），按 **`AD7606_CH_EN_n`** 挑通道 |
+| `AD7606_CH_EN_1..8` | `1,1,0,0,0,0,0,0` | **通道启用表**：1=读并发该通道，0=跳过（唯一真相源） |
 | `AD7606_SEND_HEX_DATA` | 1 | `1`=二进制帧（float32）；`0`=ASCII 文本 |
 | `AD7606_HEX_CH_CNT` | 1 | `1`=帧头后加 1 字节"本帧通道数" |
 | `AD7606_PRINT_MM` | 1 | `1`=输出距离 mm；`0`=按 `PRINT_RAW` 输出 |
@@ -107,33 +108,67 @@ CONVST 脉冲(低≥25ns → 上升沿)   →  固定延时 20µs（等转换完
 | `AD7606_BOOT_MSG` | 1 | 开机是否打印 `AD7606 ready, clk=72MHz` |
 | `AD7606_WAVE_TEST` | 0 | 开机 3 秒测试波形（线序自检用） |
 
-### 4.2 传感器标定结构体（`Core/Src/ad7606_conf.c`）
+### 4.2 通道启用表 + 编译期校验（`Core/Src/ad7606_conf.c`）
+
+`channels[]` 由 `AD7606_CH_EN_n` **生成**，两处不会不同步：
+
+```c
+uint8_t channels[8] = { AD7606_CH_EN_1, ..., AD7606_CH_EN_8 };
+```
+
+**指定了通道就必须有对应的标定结构体，否则编译直接失败**：
+
+```c
+#if (AD7606_MULTI_CHANNEL && (AD7606_AIN_CHANNEL == 1))
+  #if (AD7606_CH_EN_3) && !defined(SENSER_3_DEFINED)
+    #error "配置错误: AD7606_CH_EN_3 = 1（启用 V3），但 ad7606_conf.c 里没有定义 senser_3"
+  #endif
+  ... 1~8 各一条 ...
+#endif
+```
+
+实测报错的样子（Keil 编译输出）：
+
+```
+..\Core\Src\ad7606_conf.c(178): error:  #35: #error directive:
+  "配置错误: AD7606_CH_EN_3 = 1（启用 V3），但 ad7606_conf.c 里没有定义 senser_3"
+```
+
+### 4.3 每通道传感器（`Core/Src/ad7606_conf.c`）
+
+命名统一为 `senser_<通道号>`，通过查表 `ad_senser_ch[]` 与通道绑定：
 
 ```c
 struct Senser {
-  float quadratic_coefficient;   /* 二次项 a2 */
-  float linear_coefficient;      /* 一次项 a1 */
-  float constant_term;           /* 常数项 a0 */
+  float quadratic_coefficient;   /* a2 */
+  float linear_coefficient;      /* a1 */
+  float constant_term;           /* a0 */
 };
-typedef struct Senser AD_Sensor_t;
 
-AD_Sensor_t sensor1 = {4.37852495e-5f, 0.956544768f, 62.8477975f};
-AD_Sensor_t sensor2 = {0.0f,          0.99837116f, 50.90022347f};
+AD_Sensor_t senser_1 = {4.37852495e-5f, 0.956544768f, 62.8477975f};  /* V1 二次 */
+AD_Sensor_t senser_2 = {0.0f,           0.99837116f, 50.90022347f}; /* V2 线性 */
 
-AD_Sensor_t *ad_sensor = &sensor1;   /* 换传感器只改这一行 */
+AD_Sensor_t *const ad_senser_ch[8] = { &senser_1, &senser_2, NULL, ... };  /* 通道→曲线 */
+AD_Sensor_t *ad_sensor = &senser_1;                                        /* 单路/8路模式用 */
 ```
 
-换算时用 `ad_sensor->quadratic_coefficient` 等字段（Horner 展开）。
+多通道模式下 `ad7606_put_one(buf, ch, code)` 用 `ad_senser_ch[ch]` 取本通道的系数 —— **V1/V2/V3 可以各用一条标定曲线**。
 
-### 4.3 帧字节变量与通道掩码（`Core/Src/ad7606_conf.c`）
+### 4.4 帧字节变量（`Core/Src/ad7606_conf.c`）
 
 ```c
 uint8_t hex_frame_head[3] = {0xAA, 0x55, 0xAA};  /* 帧头 3 字节 */
 uint8_t hex_frame_tail[2] = {0x0D, 0x0A};        /* 帧尾 2 字节（CRLF） */
 uint8_t hex_sep_byte      = 0xFA;                /* 数据块分隔符 1 字节 */
-
-uint8_t channels[8] = {1,1,1,0,0,0,0,0};         /* 多通道掩码（MULTI_CHANNEL=1 时生效） */
 ```
+
+### 启用一个新通道（三步）
+
+1. `ad7606_conf.h`：把 `AD7606_CH_EN_n` 置 `1`；
+2. `ad7606_conf.c`：把文件里的**模板**取消注释、改名成 `senser_n`、填实测系数（保留 `#define SENSER_n_DEFINED 1`）；
+3. `ad7606_conf.c`：`ad_senser_ch[n-1]` 填成 `&senser_n`。
+
+> 只做第 1 步、漏掉第 2 步 → **编译期 `#error` 直接提示少了哪个结构体**。
 
 ### 常用配置场景
 
@@ -141,8 +176,9 @@ uint8_t channels[8] = {1,1,1,0,0,0,0,0};         /* 多通道掩码（MULTI_CHAN
 |---|---|
 | **人眼看数据** | `SEND_HEX_DATA=0`、`PRINT_MM=1` → 串口直接显示 `100.0` |
 | **发给主控（二进制）** | `SEND_HEX_DATA=1`、`PRINT_MM=1`、`BOOT_MSG=0` |
-| **看全部 8 路** | `AIN_CHANNEL=0`（或 `MULTI_CHANNEL=1` + `channels` 全 1） |
-| **只发 1 路**（帧最短） | `MULTI_CHANNEL=1` + `channels={1,0,...}` → 11 字节/帧 |
+| **看全部 8 路** | `AIN_CHANNEL=0`（或 `MULTI_CHANNEL=1` + `CH_EN_1..8` 全 1） |
+| **只发 1 路**（帧最短） | `MULTI_CHANNEL=1` + 仅 `CH_EN_1=1` → 11 字节/帧 |
+| **三路各一条曲线** | `MULTI_CHANNEL=1` + `CH_EN_1/2/3=1` + 定义 `senser_1..3` |
 | **看电压/原始码** | `PRINT_MM=0`（`PRINT_RAW=0` mV，`=1` 原始码） |
 
 ---

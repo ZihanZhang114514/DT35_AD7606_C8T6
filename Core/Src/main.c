@@ -215,17 +215,28 @@ static uint8_t ad_u32_to_ascii(char *buf, uint32_t v)
  *   sensor2：a2 = 0（线性）, a1 = 0.99837116, a0 = 50.90022347
  *   切换传感器：改 ad7606_conf.c 里的 `ad_sensor = &sensorN;`
  */
-static uint16_t ad7606_put_one(char *buf, int16_t code)
+static uint16_t ad7606_put_one(char *buf, uint8_t ch, int16_t code)
 {
   uint16_t n = 0u;
 #if (AD7606_PRINT_MM)
   float   mv;
   float   d;
+  const AD_Sensor_t *s;                                  /* 本通道使用的标定系数 */
 //距离解算部分
+  /* 选标定系数：多通道模式按 channels 启用的通道查表 ad_senser_ch[]；
+     单路 / 8 路模式统一用 ad_sensor（可在 ad7606_conf.c 里改指向） */
+#if (AD7606_MULTI_CHANNEL && (AD7606_AIN_CHANNEL == 1))
+  s = ad_senser_ch[ch];
+  if (s == (const AD_Sensor_t *)0) { s = ad_sensor; }    /* 兜底：理论上不会走到 */
+#else
+  (void)ch;                                              /* 未启用多通道时通道号不参与选系数 */
+  s = ad_sensor;
+#endif
+
   mv = (float)code * ((float)AD7606_FS_MV / 32768.0f);   /* 码值 → mV */
-  /* 二次标定（Horner）：系数来自当前传感器 ad_sensor（ad7606_conf.c 的 sensor1/sensor2） */
-  d  = (ad_sensor->quadratic_coefficient * mv + ad_sensor->linear_coefficient) * mv
-       + ad_sensor->constant_term;
+  /* 二次标定（Horner）：D = (a2·V + a1)·V + a0 */
+  d  = (s->quadratic_coefficient * mv + s->linear_coefficient) * mv
+       + s->constant_term;
   if (d < 0.0f) { d = 0.0f; }                            /* 负值钳到 0 */
 //发 ascii 还是标准 4 字节 float
   #if (AD7606_SEND_HEX_DATA == 0)
@@ -322,7 +333,7 @@ static uint16_t ad7606_format(char *buf, const int16_t *raw)
       if (sent != 0u) { buf[n++] = ','; }       /* ASCII：只在数据之间加逗号 */
     #endif
 
-      n = (uint16_t)(n + ad7606_put_one(&buf[n], raw[i]));
+      n = (uint16_t)(n + ad7606_put_one(&buf[n], (uint8_t)i, raw[i]));
       sent++;
 
     #if (AD7606_SEND_HEX_DATA)
@@ -332,7 +343,7 @@ static uint16_t ad7606_format(char *buf, const int16_t *raw)
 
     if (sent == 0u)                             /* 掩码全为 0：发一个 0，避免空数据帧 */
     {
-      n = (uint16_t)(n + ad7606_put_one(&buf[n], 0));
+      n = (uint16_t)(n + ad7606_put_one(&buf[n], 0u, 0));
     #if (AD7606_SEND_HEX_DATA)
       buf[n++] = (char)hex_sep_byte;
     #endif
@@ -341,7 +352,7 @@ static uint16_t ad7606_format(char *buf, const int16_t *raw)
 #elif (AD7606_AIN_CHANNEL == 0)
   for (i = 0u; i < AD7606_CH_NUM; i++)
   {
-    n = (uint16_t)(n + ad7606_put_one(&buf[n], raw[i]));
+    n = (uint16_t)(n + ad7606_put_one(&buf[n], (uint8_t)i, raw[i]));
   #if (AD7606_SEND_HEX_DATA)
     buf[n++] = (char)hex_sep_byte;              /* 每通道数据后面的分隔符 */
   #else
@@ -352,12 +363,12 @@ static uint16_t ad7606_format(char *buf, const int16_t *raw)
   if ((AD7606_AIN_CHANNEL >= 1) && (AD7606_AIN_CHANNEL <= AD7606_CH_NUM))
   {
     i = (uint8_t)(AD7606_AIN_CHANNEL - 1u);      /* 通道号 1~8 → 数组下标 0~7 */
-    n = (uint16_t)(n + ad7606_put_one(&buf[n], raw[i]));
+    n = (uint16_t)(n + ad7606_put_one(&buf[n], i, raw[i]));
   }
   else
   {
     /* 通道号配置越界：按码值 0 输出，避免读 raw[] 越界 */
-    n = (uint16_t)(n + ad7606_put_one(&buf[n], 0));
+    n = (uint16_t)(n + ad7606_put_one(&buf[n], 0u, 0));
   }
   #if (AD7606_SEND_HEX_DATA)
     buf[n++] = (char)hex_sep_byte;              /* 单路也跟一个分隔符 */
