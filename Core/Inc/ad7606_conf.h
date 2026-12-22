@@ -31,7 +31,7 @@ extern "C" {
 
 #define AD7606_PRINT_RAW    0     /* 1=串口打印原始码（调试用）；0=打印 mV
                                      —— 仅在 AD7606_PRINT_MM=0 时有效 */
-#define AD7606_PRINT_MM     1     /* 0=按 AD7606_PRINT_RAW 打印（原始码 / mV）
+#define AD7606_PRINT_MM     0     /* 0=按 AD7606_PRINT_RAW 打印（原始码 / mV）
                                      1=直接打印距离（mm，1 位小数） */
 
 #define AD7606_WAVE_TEST    0     /* 1=开机先输出 3 秒测试波形：
@@ -47,7 +47,7 @@ extern "C" {
                                        且每个被启用的通道必须有对应的 senser_n 标定结构体，
                                        否则编译期直接 #error） */
 
-#define AD7606_SEND_HEX_DATA 1    /* 1=串口发送十六进制帧（给达妙板）；0=发送 ASCII 数据 */
+#define AD7606_SEND_HEX_DATA 0    /* 1=串口发送十六进制帧（给达妙板）；0=发送 ASCII 数据 */
 
 #define AD7606_HEX_CH_CNT    1    /* 1=帧头后加 1 字节「本帧通道数」（仅 HEX 模式）
                                      接收端据此自适应帧长：单路=01，8 路=08，多通道=启用通道个数 */
