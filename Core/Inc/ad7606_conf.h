@@ -67,7 +67,7 @@ extern "C" {
 
 #define AD7606_CH_EN_1      1     /* V1 */
 #define AD7606_CH_EN_2      1     /* V2 */
-#define AD7606_CH_EN_3      0     /* V3 */
+#define AD7606_CH_EN_3      1     /* V3 */
 #define AD7606_CH_EN_4      0     /* V4 */
 #define AD7606_CH_EN_5      0     /* V5 */
 #define AD7606_CH_EN_6      0     /* V6 */

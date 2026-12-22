@@ -47,6 +47,16 @@ AD_Sensor_t senser_2 = {
 #define SENSER_2_DEFINED 1
 #endif
 
+#if (AD7606_CH_EN_3)
+/* V3 —— 一次拟合（二次项为 0） */
+AD_Sensor_t senser_3 = {
+    0.0f,      /* quadratic_coefficient : a2 */
+    1.404133f, /* linear_coefficient    : a1 */
+    71.594775f /* constant_term         : a0 */
+};
+#define SENSER_3_DEFINED 1
+#endif
+
 /* --------------------------------------------------------------------------
  * 【模板】要给 V3 ~ V8 加传感器，复制下面整段，把 3 换成对应通道号，
  *         再把 a2 / a1 / a0 换成实测拟合值，并同步 ad7606_conf.h 里的
