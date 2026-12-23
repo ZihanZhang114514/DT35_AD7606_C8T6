@@ -13,7 +13,13 @@ from matplotlib.ticker import FuncFormatter, MultipleLocator
 CSV_PATH = Path(__file__).with_name("data.csv")
 OUT_PATH = Path(__file__).with_name("fit_result.png")
 
-data = np.genfromtxt(CSV_PATH, delimiter=",", skip_header=1, encoding="utf-8")
+data = np.genfromtxt(
+    CSV_PATH,
+    delimiter=",",
+    skip_header=1,
+    encoding="utf-8",
+    usecols=(0, 1),
+)
 distance = data[:, 0]
 voltage = data[:, 1]
 n = len(distance)
